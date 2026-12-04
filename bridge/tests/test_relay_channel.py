@@ -14,9 +14,9 @@ from fastapi.testclient import TestClient
 from agy_bridge.api.app import create_app
 from agy_bridge.config import BridgeConfig, ConfigManager
 from agy_bridge.main import cli
+from agy_bridge.runtime import MultiAgentRuntime
 from agy_bridge.store import BridgeStore
 from agy_bridge.tunnels import CloudflaredManager, FrpRelayManager, render_frpc_toml
-from tests.conftest import FakeAgentRuntime
 
 FAKE_FRPC_OK = r"""
 import sys, time
@@ -158,7 +158,7 @@ def test_cli_setup_relay_and_channels_standby_endpoint(tmp_path: Path) -> None:
     app = create_app(
         config_manager=standby_cfg,
         store=store,
-        runtime=FakeAgentRuntime(),
+        runtime=MultiAgentRuntime(standby_cfg.config, standby_cfg.data_dir),
         tunnel_manager=CloudflaredManager(18791),
         auto_start_tunnel=False,
     )
