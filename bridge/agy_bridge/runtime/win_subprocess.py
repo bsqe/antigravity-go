@@ -49,13 +49,15 @@ def _unwrap_windows_cmd_shim(cmd_path: Path) -> list[str]:
 
     m_exe = _CMD_DIRECT_EXE_RE.search(text)
     if m_exe:
-        target = (dp0 / m_exe.group(1)).resolve()
+        rel_exe = m_exe.group(1).replace("\\", "/")
+        target = (dp0 / rel_exe).resolve()
         if target.is_file():
             return [str(target)]
 
     m_js = _CMD_NODE_JS_RE.search(text)
     if m_js:
-        script = (dp0 / m_js.group(1)).resolve()
+        rel_js = m_js.group(1).replace("\\", "/")
+        script = (dp0 / rel_js).resolve()
         if script.is_file():
             local_node = dp0 / "node.exe"
             node_bin = str(local_node) if local_node.is_file() else (shutil.which("node") or "node")
