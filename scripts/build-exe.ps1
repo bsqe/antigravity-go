@@ -5,13 +5,16 @@ $BridgeDir = Join-Path $RepoRoot "bridge"
 $VenvPython = Join-Path $BridgeDir ".venv\Scripts\python.exe"
 $VendorBinDir = Join-Path $BridgeDir "vendor\bin"
 $BundledCloudflared = Join-Path $VendorBinDir "cloudflared.exe"
+$BundledFrpc = Join-Path $VendorBinDir "frpc.exe"
+$FrpVersion = "0.61.1"
 
 if (-not (Test-Path $VenvPython)) {
     throw "Bridge virtualenv not found at $VenvPython. Create it and run pip install -e '.[dev]' first."
 }
 
+New-Item -ItemType Directory -Force -Path $VendorBinDir | Out-Null
+
 if (-not (Test-Path $BundledCloudflared)) {
-    New-Item -ItemType Directory -Force -Path $VendorBinDir | Out-Null
     $SysCloudflared = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($SysCloudflared -and (Test-Path $SysCloudflared.Source)) {
         Write-Host "Copying local cloudflared from $($SysCloudflared.Source)..."
@@ -21,6 +24,34 @@ if (-not (Test-Path $BundledCloudflared)) {
         Invoke-WebRequest `
             -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" `
             -OutFile $BundledCloudflared
+    }
+}
+
+if (-not (Test-Path $BundledFrpc)) {
+    $SysFrpc = Get-Command frpc -ErrorAction SilentlyContinue
+    if ($SysFrpc -and (Test-Path $SysFrpc.Source)) {
+        Write-Host "Copying local frpc from $($SysFrpc.Source)..."
+        Copy-Item $SysFrpc.Source $BundledFrpc -Force
+    } else {
+        Write-Host "Downloading official frpc v$FrpVersion (windows_amd64) for self-hosted relay bundling..."
+        $TmpZip = Join-Path $env:TEMP "frp_${FrpVersion}_windows_amd64.zip"
+        $TmpExtract = Join-Path $env:TEMP "frp_${FrpVersion}_extract"
+        try {
+            Invoke-WebRequest `
+                -Uri "https://github.com/fatedier/frp/releases/download/v${FrpVersion}/frp_${FrpVersion}_windows_amd64.zip" `
+                -OutFile $TmpZip
+            if (Test-Path $TmpExtract) { Remove-Item -Recurse -Force $TmpExtract }
+            Expand-Archive -Path $TmpZip -DestinationPath $TmpExtract -Force
+            $ExtractedFrpc = Get-ChildItem -Path $TmpExtract -Recurse -Filter "frpc.exe" | Select-Object -First 1
+            if ($ExtractedFrpc) {
+                Copy-Item $ExtractedFrpc.FullName $BundledFrpc -Force
+            }
+        } catch {
+            Write-Warning "Optional frpc download failed ($_); continuing without bundled frpc.exe."
+        } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
+            if (Test-Path $TmpExtract) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $TmpExtract }
+        }
     }
 }
 

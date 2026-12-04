@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -340,17 +341,33 @@ async def _handle_turn_send(
     )
 
     system_context, _ = store.get_session_runtime_context(session_id)
+    ext_sid = store.get_external_session_id(session_id)
+
+    async def persist_external_session_id(new_ext_id: str) -> None:
+        if new_ext_id and new_ext_id.strip():
+            store.set_external_session_id(session_id, new_ext_id.strip())
+
+    start_kwargs: dict[str, Any] = {
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "workspace_dir": Path(project.path),
+        "prompt": prompt,
+        "attachments": attachments,
+        "model": model_override or session.model,
+        "emit": emit_and_persist,
+        "system_instructions": system_context,
+    }
+    sig_params = inspect.signature(runtime.start_turn).parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    if accepts_var_kw or "agent_id" in sig_params:
+        start_kwargs["agent_id"] = session.agentId
+    if accepts_var_kw or "external_session_id" in sig_params:
+        start_kwargs["external_session_id"] = ext_sid
+    if accepts_var_kw or "on_external_session_id" in sig_params:
+        start_kwargs["on_external_session_id"] = persist_external_session_id
+
     try:
-        await runtime.start_turn(
-            session_id=session_id,
-            turn_id=turn_id,
-            workspace_dir=Path(project.path),
-            prompt=prompt,
-            attachments=attachments,
-            model=model_override or session.model,
-            emit=emit_and_persist,
-            system_instructions=system_context,
-        )
+        await runtime.start_turn(**start_kwargs)
     except Exception as exc:
         await emit_and_persist("turn.done", {"status": "error", "error": str(exc)})
 

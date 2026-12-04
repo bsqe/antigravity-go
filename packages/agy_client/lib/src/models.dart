@@ -2,12 +2,15 @@
 enum ChannelKind {
   lan,
   tailscale,
+  relay,
   cloudflare;
 
   static ChannelKind fromWire(String raw) {
     switch (raw.toLowerCase()) {
       case 'tailscale':
         return ChannelKind.tailscale;
+      case 'relay':
+        return ChannelKind.relay;
       case 'cloudflare':
         return ChannelKind.cloudflare;
       default:
@@ -23,6 +26,8 @@ enum ChannelKind {
         return 'LAN';
       case ChannelKind.tailscale:
         return 'TS';
+      case ChannelKind.relay:
+        return 'SRV';
       case ChannelKind.cloudflare:
         return 'CF';
     }
@@ -69,28 +74,35 @@ class HostProfile {
     required this.name,
     required this.deviceId,
     required this.endpoints,
+    this.fallbackHostId,
   });
 
   final String id;
   final String name;
   final String deviceId;
   final List<ChannelEndpoint> endpoints;
+  final String? fallbackHostId;
 
   HostProfile copyWith({
     String? name,
     String? deviceId,
     List<ChannelEndpoint>? endpoints,
+    String? fallbackHostId,
+    bool clearFallback = false,
   }) {
     return HostProfile(
       id: id,
       name: name ?? this.name,
       deviceId: deviceId ?? this.deviceId,
       endpoints: endpoints ?? this.endpoints,
+      fallbackHostId:
+          clearFallback ? null : (fallbackHostId ?? this.fallbackHostId),
     );
   }
 
   factory HostProfile.fromJson(Map<String, dynamic> json) {
     final rawEps = (json['endpoints'] as List<dynamic>? ?? const []);
+    final rawFallback = json['fallbackHostId']?.toString().trim();
     return HostProfile(
       id: json['id'].toString(),
       name: json['name'].toString(),
@@ -99,6 +111,8 @@ class HostProfile {
           .whereType<Map<String, dynamic>>()
           .map(ChannelEndpoint.fromJson)
           .toList(),
+      fallbackHostId:
+          (rawFallback != null && rawFallback.isNotEmpty) ? rawFallback : null,
     );
   }
 
@@ -107,6 +121,8 @@ class HostProfile {
         'name': name,
         'deviceId': deviceId,
         'endpoints': endpoints.map((e) => e.toJson()).toList(),
+        if (fallbackHostId != null && fallbackHostId!.isNotEmpty)
+          'fallbackHostId': fallbackHostId,
       };
 }
 
@@ -179,6 +195,7 @@ class SessionInfo {
     required this.projectId,
     required this.projectName,
     required this.title,
+    this.agentId = 'antigravity',
     this.model,
     this.status = 'idle',
     this.lastSeq = 0,
@@ -191,6 +208,7 @@ class SessionInfo {
   final String projectId;
   final String projectName;
   final String title;
+  final String agentId;
   final String? model;
   final String status;
   final int lastSeq;
@@ -198,8 +216,26 @@ class SessionInfo {
   final int createdAtMs;
   final int updatedAtMs;
 
+  String get agentShortLabel {
+    switch (agentId) {
+      case 'antigravity':
+        return 'AGY';
+      case 'deepseek_harness':
+        return 'DSH';
+      case 'claude_code':
+        return 'Claude';
+      case 'codex':
+        return 'Codex';
+      case 'gemini_cli':
+        return 'Gemini';
+      default:
+        return agentId.toUpperCase();
+    }
+  }
+
   SessionInfo copyWith({
     String? title,
+    String? agentId,
     String? model,
     String? status,
     int? lastSeq,
@@ -211,6 +247,7 @@ class SessionInfo {
       projectId: projectId,
       projectName: projectName,
       title: title ?? this.title,
+      agentId: agentId ?? this.agentId,
       model: model ?? this.model,
       status: status ?? this.status,
       lastSeq: lastSeq ?? this.lastSeq,
@@ -226,12 +263,96 @@ class SessionInfo {
       projectId: json['projectId'].toString(),
       projectName: (json['projectName'] ?? '').toString(),
       title: (json['title'] ?? 'New Conversation').toString(),
+      agentId: (json['agentId'] ?? 'antigravity').toString(),
       model: json['model']?.toString(),
       status: (json['status'] ?? 'idle').toString(),
       lastSeq: (json['lastSeq'] as num?)?.toInt() ?? 0,
       sourceDesktopId: json['sourceDesktopId']?.toString(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AgentCapabilities {
+  const AgentCapabilities({
+    this.streaming = true,
+    this.thoughts = true,
+    this.tools = true,
+    this.images = false,
+    this.resume = true,
+    this.cancel = true,
+    this.acp = false,
+  });
+
+  final bool streaming;
+  final bool thoughts;
+  final bool tools;
+  final bool images;
+  final bool resume;
+  final bool cancel;
+  final bool acp;
+
+  factory AgentCapabilities.fromJson(Map<String, dynamic> json) {
+    return AgentCapabilities(
+      streaming: json['streaming'] != false,
+      thoughts: json['thoughts'] != false,
+      tools: json['tools'] != false,
+      images: json['images'] == true,
+      resume: json['resume'] != false,
+      cancel: json['cancel'] != false,
+      acp: json['acp'] == true,
+    );
+  }
+}
+
+class AgentRuntimeInfo {
+  const AgentRuntimeInfo({
+    required this.id,
+    required this.name,
+    required this.shortLabel,
+    required this.kind,
+    required this.available,
+    required this.status,
+    this.version,
+    this.executablePath,
+    this.detail = '',
+    this.installHint = '',
+    this.isDefault = false,
+    this.capabilities = const AgentCapabilities(),
+  });
+
+  final String id;
+  final String name;
+  final String shortLabel;
+  final String kind;
+  final bool available;
+  final String status;
+  final String? version;
+  final String? executablePath;
+  final String detail;
+  final String installHint;
+  final bool isDefault;
+  final AgentCapabilities capabilities;
+
+  bool get isReady => status == 'ready';
+
+  factory AgentRuntimeInfo.fromJson(Map<String, dynamic> json) {
+    return AgentRuntimeInfo(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      shortLabel: (json['shortLabel'] ?? json['id'] ?? '').toString(),
+      kind: (json['kind'] ?? 'cli').toString(),
+      available: json['available'] == true,
+      status: (json['status'] ?? 'not_installed').toString(),
+      version: json['version']?.toString(),
+      executablePath: json['executablePath']?.toString(),
+      detail: (json['detail'] ?? '').toString(),
+      installHint: (json['installHint'] ?? '').toString(),
+      isDefault: json['isDefault'] == true,
+      capabilities: AgentCapabilities.fromJson(
+        (json['capabilities'] as Map<String, dynamic>?) ?? const {},
+      ),
     );
   }
 }
@@ -406,6 +527,7 @@ class MessagesPage {
 class ChannelsStatus {
   const ChannelsStatus({
     required this.hostName,
+    this.hostRole = 'primary',
     required this.port,
     required this.pairingUri,
     required this.endpoints,
@@ -414,9 +536,14 @@ class ChannelsStatus {
     required this.cloudflaredMode,
     required this.cloudflaredRunning,
     required this.hasNamedTunnelToken,
+    this.frpcInstalled = false,
+    this.relayEnabled = false,
+    this.relayRunning = false,
+    this.relayPublicUrl = '',
   });
 
   final String hostName;
+  final String hostRole;
   final int port;
   final String pairingUri;
   final List<ChannelEndpoint> endpoints;
@@ -425,10 +552,15 @@ class ChannelsStatus {
   final String cloudflaredMode;
   final bool cloudflaredRunning;
   final bool hasNamedTunnelToken;
+  final bool frpcInstalled;
+  final bool relayEnabled;
+  final bool relayRunning;
+  final String relayPublicUrl;
 
   factory ChannelsStatus.fromJson(Map<String, dynamic> json) {
     return ChannelsStatus(
       hostName: (json['hostName'] ?? '').toString(),
+      hostRole: (json['hostRole'] ?? 'primary').toString(),
       port: (json['port'] as num?)?.toInt() ?? 18790,
       pairingUri: (json['pairingUri'] ?? '').toString(),
       endpoints: (json['endpoints'] as List<dynamic>? ?? const [])
@@ -440,6 +572,10 @@ class ChannelsStatus {
       cloudflaredMode: (json['cloudflaredMode'] ?? 'off').toString(),
       cloudflaredRunning: json['cloudflaredRunning'] == true,
       hasNamedTunnelToken: json['hasNamedTunnelToken'] == true,
+      frpcInstalled: json['frpcInstalled'] == true,
+      relayEnabled: json['relayEnabled'] == true,
+      relayRunning: json['relayRunning'] == true,
+      relayPublicUrl: (json['relayPublicUrl'] ?? '').toString(),
     );
   }
 }
@@ -617,12 +753,14 @@ class BridgeSettings {
   const BridgeSettings({
     this.toolPolicy = 'read_only',
     this.defaultModel = '',
+    this.defaultAgentId = 'antigravity',
     this.desktopBrainDir = '',
     this.desktopSyncAvailable = false,
   });
 
   final String toolPolicy;
   final String defaultModel;
+  final String defaultAgentId;
   final String desktopBrainDir;
   final bool desktopSyncAvailable;
 
@@ -630,6 +768,7 @@ class BridgeSettings {
     return BridgeSettings(
       toolPolicy: (json['toolPolicy'] ?? 'read_only').toString(),
       defaultModel: (json['defaultModel'] ?? '').toString(),
+      defaultAgentId: (json['defaultAgentId'] ?? 'antigravity').toString(),
       desktopBrainDir: (json['desktopBrainDir'] ?? '').toString(),
       desktopSyncAvailable: json['desktopSyncAvailable'] == true,
     );

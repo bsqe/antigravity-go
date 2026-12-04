@@ -36,7 +36,7 @@ class HomeShell extends ConsumerWidget {
         );
 
         final activeSession = workspace.activeSession;
-        final body = !conn.isReady
+        final mainContent = !conn.isReady
             ? _buildConnectionBanner(context, ref, conn)
             : activeSession == null
                 ? _buildEmptyWorkspace(context, ref, workspace)
@@ -45,9 +45,75 @@ class HomeShell extends ConsumerWidget {
                     sourceDesktopId: activeSession.sourceDesktopId,
                   );
 
+        final body = conn.usingFallback
+            ? Column(
+                children: [
+                  Material(
+                    color: Theme.of(context).colorScheme.tertiaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cloud_done_outlined,
+                            size: 16,
+                            color: Theme.of(context).colorScheme.onTertiaryContainer,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '主电脑 (${conn.primaryHost?.name ?? '主机'}) 离线 · 已切至云端备用机 (${conn.host?.name ?? 'Cloud'})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                                    color: Theme.of(context).colorScheme.onTertiaryContainer,
+                                  ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                ref.read(activeConnectionProvider.notifier).retryPrimaryHost(),
+                            child: const Text('回连主机'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Expanded(child: mainContent),
+                ],
+              )
+            : mainContent;
+
         return Scaffold(
           appBar: AppBar(
-            title: Text(activeSession?.title ?? conn.host?.name ?? 'Antigravity Go'),
+            title: Row(
+              children: [
+                if (activeSession != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      activeSession.agentShortLabel,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSecondaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: Text(
+                    activeSession?.title ?? conn.host?.name ?? 'Antigravity Go',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
             actions: [
               _ChannelStatusPill(conn: conn),
               const SizedBox(width: 8),
@@ -172,9 +238,12 @@ class HomeShell extends ConsumerWidget {
             const SizedBox(height: 16),
             if (workspace.projects.isNotEmpty)
               FilledButton.icon(
-                onPressed: () => ref
-                    .read(workspaceProvider.notifier)
-                    .createSession(projectId: workspace.projects.first.id),
+                onPressed: () => _pickAgentAndCreateSession(
+                  context,
+                  ref,
+                  workspace,
+                  projectId: workspace.projects.first.id,
+                ),
                 icon: const Icon(Icons.add),
                 label: const Text('新建对话'),
               ),
@@ -183,6 +252,100 @@ class HomeShell extends ConsumerWidget {
       ),
     );
   }
+}
+
+Future<void> _pickAgentAndCreateSession(
+  BuildContext context,
+  WidgetRef ref,
+  WorkspaceState workspace, {
+  required String projectId,
+  bool closeDrawer = false,
+}) async {
+  final notifier = ref.read(workspaceProvider.notifier);
+  final agents = workspace.agents;
+  if (agents.length <= 1) {
+    await notifier.createSession(projectId: projectId);
+    if (closeDrawer && context.mounted) Navigator.pop(context);
+    return;
+  }
+
+  final picked = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) {
+      return SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          children: [
+            Text(
+              '选择要启动的 AI Agent 引擎',
+              style: Theme.of(ctx).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '同一工作区可自由混合使用不同电脑端 Agent 会话',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+            ),
+            const SizedBox(height: 12),
+            ...agents.map((ag) {
+              final statusColor = ag.isReady
+                  ? Colors.green
+                  : ag.status == 'needs_auth'
+                      ? Colors.orange
+                      : Theme.of(ctx).colorScheme.outline;
+              return ListTile(
+                enabled: ag.available,
+                leading: CircleAvatar(
+                  radius: 16,
+                  backgroundColor: statusColor.withValues(alpha: 0.16),
+                  child: Text(
+                    ag.shortLabel.length > 4
+                        ? ag.shortLabel.substring(0, 4)
+                        : ag.shortLabel,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: statusColor,
+                    ),
+                  ),
+                ),
+                title: Row(
+                  children: [
+                    Flexible(child: Text(ag.name, overflow: TextOverflow.ellipsis)),
+                    if (ag.isDefault) ...[
+                      const SizedBox(width: 6),
+                      const Chip(
+                        label: Text('默认', style: TextStyle(fontSize: 11)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ],
+                ),
+                subtitle: Text(
+                  ag.available
+                      ? (ag.version != null ? '${ag.detail} · ${ag.version}' : ag.detail)
+                      : (ag.installHint.isNotEmpty ? '未安装 · ${ag.installHint}' : ag.detail),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: ag.available
+                    ? const Icon(Icons.chevron_right)
+                    : const Icon(Icons.block, size: 18),
+                onTap: ag.available ? () => Navigator.pop(ctx, ag.id) : null,
+              );
+            }),
+          ],
+        ),
+      );
+    },
+  );
+
+  if (picked == null) return;
+  await notifier.createSession(projectId: projectId, agentId: picked);
+  if (closeDrawer && context.mounted) Navigator.pop(context);
 }
 
 class _ChannelStatusPill extends StatelessWidget {
@@ -346,8 +509,13 @@ class _WorkspaceSidebarState extends ConsumerState<_WorkspaceSidebar> {
                         ? () async {
                             final pid =
                                 workspace.selectedProjectId ?? workspace.projects.first.id;
-                            await notifier.createSession(projectId: pid);
-                            if (closeDrawerOnSelect && context.mounted) Navigator.pop(context);
+                            await _pickAgentAndCreateSession(
+                              context,
+                              ref,
+                              workspace,
+                              projectId: pid,
+                              closeDrawer: closeDrawerOnSelect,
+                            );
                           }
                         : null,
                   ),
@@ -403,7 +571,7 @@ class _WorkspaceSidebarState extends ConsumerState<_WorkspaceSidebar> {
                       ),
                       title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Text(
-                        s.sourceDesktopId != null ? '${s.projectName} · 接力' : s.projectName,
+                        '${s.agentShortLabel} · ${s.projectName}${s.sourceDesktopId != null ? ' · 接力' : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),

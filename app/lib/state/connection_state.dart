@@ -12,6 +12,8 @@ class ActiveConnectionState {
   const ActiveConnectionState({
     this.status = HostLinkStatus.noHost,
     this.host,
+    this.primaryHost,
+    this.usingFallback = false,
     this.activeEndpoint,
     this.latencyMs,
     this.probes = const [],
@@ -23,6 +25,8 @@ class ActiveConnectionState {
 
   final HostLinkStatus status;
   final HostProfile? host;
+  final HostProfile? primaryHost;
+  final bool usingFallback;
   final ChannelEndpoint? activeEndpoint;
   final int? latencyMs;
   final List<ChannelProbeResult> probes;
@@ -36,6 +40,9 @@ class ActiveConnectionState {
   ActiveConnectionState copyWith({
     HostLinkStatus? status,
     HostProfile? host,
+    HostProfile? primaryHost,
+    bool clearPrimaryHost = false,
+    bool? usingFallback,
     ChannelEndpoint? activeEndpoint,
     int? latencyMs,
     List<ChannelProbeResult>? probes,
@@ -48,6 +55,8 @@ class ActiveConnectionState {
     return ActiveConnectionState(
       status: status ?? this.status,
       host: host ?? this.host,
+      primaryHost: clearPrimaryHost ? null : (primaryHost ?? this.primaryHost),
+      usingFallback: usingFallback ?? this.usingFallback,
       activeEndpoint: activeEndpoint ?? this.activeEndpoint,
       latencyMs: latencyMs ?? this.latencyMs,
       probes: probes ?? this.probes,
@@ -75,7 +84,7 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
 
     _connSub?.cancel();
     _connSub = Connectivity().onConnectivityChanged.listen((_) {
-      if (state.host != null) {
+      if (state.host != null || state.primaryHost != null) {
         unawaited(reconnect());
       }
     });
@@ -97,18 +106,41 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
   }
 
   Future<void> reconnect() async {
-    final host = state.host;
-    if (host == null) return;
-    await _connectToHost(host);
+    // Always re-probe the primary desktop host first when currently on standby fallback
+    final target = (state.usingFallback ? state.primaryHost : null) ??
+        ref.read(hostsProvider).valueOrNull?.activeHost ??
+        state.host;
+    if (target == null) return;
+    await _connectToHost(target);
   }
 
-  Future<void> _connectToHost(HostProfile host) async {
+  Future<void> retryPrimaryHost() async {
+    final primary = state.primaryHost ?? ref.read(hostsProvider).valueOrNull?.activeHost;
+    if (primary == null) return;
+    await _connectToHost(primary);
+  }
+
+  HostProfile? _findHostById(String? hostId) {
+    if (hostId == null || hostId.isEmpty) return null;
+    final list = ref.read(hostsProvider).valueOrNull?.hosts ?? const <HostProfile>[];
+    for (final h in list) {
+      if (h.id == hostId) return h;
+    }
+    return null;
+  }
+
+  Future<void> _connectToHost(
+    HostProfile host, {
+    HostProfile? fallbackFromPrimary,
+  }) async {
     final gen = ++_generation;
     await _teardownTransport();
 
     state = ActiveConnectionState(
       status: HostLinkStatus.racing,
       host: host,
+      primaryHost: fallbackFromPrimary,
+      usingFallback: fallbackFromPrimary != null,
     );
 
     final token = await ref.read(hostsProvider.notifier).readDeviceToken(host.id);
@@ -126,6 +158,15 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
     if (gen != _generation) return;
 
     if (winner == null) {
+      // Automatic failover to configured Cloud Standby host when Primary PC is offline
+      if (fallbackFromPrimary == null && host.fallbackHostId != null) {
+        final standby = _findHostById(host.fallbackHostId);
+        if (standby != null && standby.id != host.id) {
+          await _connectToHost(standby, fallbackFromPrimary: host);
+          return;
+        }
+      }
+
       final failedProbes = host.endpoints
           .map(
             (e) => ChannelProbeResult(
@@ -138,7 +179,9 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
       state = state.copyWith(
         status: HostLinkStatus.offline,
         probes: failedProbes,
-        error: 'All configured channels are unreachable.',
+        error: fallbackFromPrimary != null
+            ? '主电脑 (${fallbackFromPrimary.name}) 与云端备用机 (${host.name}) 当前均不可达。'
+            : 'All configured channels are unreachable.',
       );
       return;
     }
@@ -154,6 +197,8 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
     state = ActiveConnectionState(
       status: HostLinkStatus.connected,
       host: host,
+      primaryHost: fallbackFromPrimary,
+      usingFallback: fallbackFromPrimary != null,
       activeEndpoint: winner.endpoint,
       latencyMs: winner.latencyMs,
       probes: [winner],
@@ -164,7 +209,6 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
 
     await ws.connect();
 
-    // Populate full per-channel diagnostics in the background without blocking live connection
     unawaited(
       racer.probeAll(host.endpoints).then((allProbes) {
         if (gen == _generation && allProbes.isNotEmpty) {
@@ -173,7 +217,6 @@ class ActiveConnectionNotifier extends Notifier<ActiveConnectionState> {
       }),
     );
 
-    // Sync freshly discovered channels (e.g. newly started Cloudflare quick tunnel)
     try {
       final status = await api.getChannels();
       if (gen == _generation && status.endpoints.isNotEmpty) {

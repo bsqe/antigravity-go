@@ -11,6 +11,7 @@ void main() {
     test('parses valid multi-endpoint agygo://pair URI', () {
       final epsJson = jsonEncode([
         {'k': 'lan', 'u': 'http://192.168.1.10:18790', 'l': 'LAN (Wi-Fi)'},
+        {'k': 'relay', 'u': 'http://203.0.113.10:18790', 'l': 'Server Relay (Fixed)'},
         {'k': 'cloudflare', 'u': 'https://demo.trycloudflare.com', 'l': 'Cloudflare'},
       ]);
       final encoded = base64Url.encode(utf8.encode(epsJson)).replaceAll('=', '');
@@ -21,10 +22,22 @@ void main() {
       expect(parsed.version, 1);
       expect(parsed.hostName, 'My PC');
       expect(parsed.pairingToken, token);
-      expect(parsed.endpoints.length, 2);
+      expect(parsed.endpoints.length, 3);
       expect(parsed.endpoints[0].kind, ChannelKind.lan);
       expect(parsed.endpoints[0].baseUrl, 'http://192.168.1.10:18790');
-      expect(parsed.endpoints[1].kind, ChannelKind.cloudflare);
+      expect(parsed.endpoints[1].kind, ChannelKind.relay);
+      expect(parsed.endpoints[1].kind.shortLabel, 'SRV');
+      expect(parsed.endpoints[2].kind, ChannelKind.cloudflare);
+
+      final host = HostProfile(
+        id: 'h1',
+        name: 'My PC',
+        deviceId: 'dev_1',
+        endpoints: parsed.endpoints,
+        fallbackHostId: 'h_cloud',
+      );
+      final roundtrip = HostProfile.fromJson(host.toJson());
+      expect(roundtrip.fallbackHostId, 'h_cloud');
     });
 
     test('rejects invalid scheme or short token', () {
@@ -206,9 +219,93 @@ void main() {
       expect(sync.addedMessages, 2);
       expect(sync.syncedStep, 24);
 
-      final settings = await api.updateSettings(toolPolicy: 'edit_files');
+      final settings = await api.updateSettings(
+        toolPolicy: 'edit_files',
+        defaultAgentId: 'deepseek_harness',
+      );
       expect(settings.toolPolicy, 'edit_files');
       expect(settings.desktopSyncAvailable, isTrue);
+    });
+
+    test('lists multi-agent runtimes and creates agent-scoped session', () async {
+      Map<String, dynamic>? sentBody;
+      final mock = MockClient((req) async {
+        if (req.url.path == '/api/v1/agents') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                {
+                  'id': 'antigravity',
+                  'name': 'Google Antigravity',
+                  'shortLabel': 'AGY',
+                  'kind': 'sdk',
+                  'available': true,
+                  'status': 'ready',
+                  'version': '0.1.24',
+                  'detail': '官方 SDK 已就绪',
+                  'isDefault': true,
+                  'capabilities': {'streaming': true, 'images': true, 'acp': false},
+                },
+                {
+                  'id': 'deepseek_harness',
+                  'name': 'DeepSeek Harness',
+                  'shortLabel': 'DSH',
+                  'kind': 'acp',
+                  'available': true,
+                  'status': 'ready',
+                  'version': '0.3.0',
+                  'detail': 'ACP 协议已就绪',
+                  'isDefault': false,
+                  'capabilities': {'streaming': true, 'images': true, 'acp': true},
+                },
+              ]),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (req.url.path == '/api/v1/sessions' && req.method == 'POST') {
+          sentBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'id': 'ses_dsh_1',
+                'projectId': 'proj_1',
+                'projectName': 'Repo',
+                'title': 'DSH Session',
+                'agentId': sentBody!['agentId'],
+                'status': 'idle',
+                'lastSeq': 0,
+                'createdAtMs': 9000,
+                'updatedAtMs': 9000,
+              }),
+            ),
+            201,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final api = AgyHttpApi(
+        baseUrl: 'http://127.0.0.1:18790',
+        deviceToken: 'agygo_secret',
+        httpClient: mock,
+      );
+      final agents = await api.listAgents();
+      expect(agents.length, 2);
+      expect(agents[1].id, 'deepseek_harness');
+      expect(agents[1].capabilities.acp, isTrue);
+      expect(agents[1].isReady, isTrue);
+
+      final session = await api.createSession(
+        projectId: 'proj_1',
+        title: 'DSH Session',
+        agentId: 'deepseek_harness',
+      );
+      expect(sentBody?['agentId'], 'deepseek_harness');
+      expect(session.agentId, 'deepseek_harness');
+      expect(session.agentShortLabel, 'DSH');
     });
   });
 }

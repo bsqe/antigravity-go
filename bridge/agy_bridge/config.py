@@ -40,6 +40,18 @@ def resolve_data_dir(override: str | Path | None = None) -> Path:
     return base
 
 
+class CustomAcpAgentConfig(BaseModel):
+    """User-registered custom ACP (Agent Client Protocol) stdio agent."""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    short_label: str = Field(default="ACP", max_length=16)
+    command: str = Field(min_length=1, max_length=512)
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    description: str = ""
+
+
 class BridgeConfig(BaseModel):
     """On-disk configuration persisted at `<data_dir>/bridge-config.json`."""
 
@@ -57,6 +69,14 @@ class BridgeConfig(BaseModel):
     sdk_allow_write_tools: bool = False
     sdk_tool_policy: Literal["read_only", "edit_files", "full"] = "read_only"
 
+    # Multi-agent pluggable runtime configuration
+    default_agent_id: str = "antigravity"
+    agent_binaries: dict[str, str] = Field(default_factory=dict)
+    deepseek_api_key: str = ""
+    deepseek_model: str = ""
+    dsh_home: str = ""
+    custom_acp_agents: list[CustomAcpAgentConfig] = Field(default_factory=list)
+
     # Optional override for desktop Antigravity brain directory (default: ~/.gemini/antigravity/brain)
     desktop_brain_dir: str = ""
 
@@ -64,11 +84,31 @@ class BridgeConfig(BaseModel):
     allowed_roots: list[str] = Field(default_factory=list)
 
     # Cross-network channels
+    host_role: Literal["primary", "standby"] = "primary"
+    public_base_url: str = ""
     lan_enabled: bool = True
     tailscale_enabled: bool = True
     cloudflared_mode: Literal["off", "quick", "named"] = "off"
     cloudflared_token: str = ""
     cloudflared_hostname: str = ""
+
+    # Self-hosted server reverse tunnel (FRP relay) for fixed public IP/domain
+    relay_enabled: bool = False
+    relay_server_addr: str = ""
+    relay_server_port: int = 7000
+    relay_auth_token: str = ""
+    relay_remote_port: int = DEFAULT_PORT
+    relay_public_url: str = ""
+    relay_use_tls: bool = True
+
+    def effective_relay_public_url(self) -> str:
+        explicit = self.relay_public_url.strip().rstrip("/")
+        if explicit:
+            return explicit
+        addr = self.relay_server_addr.strip()
+        if not addr:
+            return ""
+        return f"http://{addr}:{self.relay_remote_port}"
 
     def effective_api_key(self) -> str:
         return (
@@ -76,6 +116,21 @@ class BridgeConfig(BaseModel):
             or os.environ.get("GOOGLE_API_KEY", "").strip()
             or self.gemini_api_key.strip()
         )
+
+    def effective_deepseek_api_key(self) -> str:
+        return (
+            os.environ.get("DEEPSEEK_API_KEY", "").strip()
+            or self.deepseek_api_key.strip()
+        )
+
+    def effective_dsh_home(self, data_dir: Path) -> Path:
+        override = os.environ.get("DSH_HOME", "").strip() or self.dsh_home.strip()
+        if override:
+            target = Path(override).expanduser().resolve()
+        else:
+            target = (data_dir / "dsh_home").resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        return target
 
     def effective_tool_policy(self) -> Literal["read_only", "edit_files", "full"]:
         if self.sdk_tool_policy != "read_only":

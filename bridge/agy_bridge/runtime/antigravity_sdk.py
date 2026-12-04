@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from ..config import BridgeConfig
+from ..protocol import AgentCapabilities, AgentRuntimeInfo
 from ..store import AttachmentDiskRecord
-from .base import AgentRuntime, RuntimeEventEmitter, TurnHandle
+from .base import AgentRuntime, ExternalSessionCallback, RuntimeEventEmitter, TurnHandle
 
 READ_ONLY_TOOLS = (
     "LIST_DIR",
@@ -59,6 +60,59 @@ class AntigravitySdkRuntime(AgentRuntime):
     def update_config(self, config: BridgeConfig) -> None:
         """Apply updated Bridge configuration (e.g., tool policy) for subsequent turns."""
         self._config = config
+
+    def probe_info(self, *, is_default: bool = False) -> AgentRuntimeInfo:
+        """Report readiness of the official `google-antigravity` Python SDK runtime."""
+        sdk_version: str | None = None
+        sdk_available = False
+        try:
+            import importlib.metadata
+
+            import google.antigravity  # noqa: F401
+
+            sdk_available = True
+            try:
+                sdk_version = importlib.metadata.version("google-antigravity")
+            except Exception:
+                sdk_version = "installed"
+        except Exception:
+            sdk_available = False
+
+        has_auth = self._config.auth_mode == "vertex" or bool(self._config.effective_api_key())
+        if not sdk_available:
+            status = "not_installed"
+            detail = "未安装官方 google-antigravity Python SDK"
+        elif not has_auth:
+            status = "needs_auth"
+            detail = "尚未配置 GEMINI_API_KEY（或切换到 vertex 模式）"
+        else:
+            status = "ready"
+            detail = f"官方 SDK 已就绪 ({self._config.auth_mode})"
+
+        return AgentRuntimeInfo(
+            id="antigravity",
+            name="Google Antigravity",
+            shortLabel="AGY",
+            kind="sdk",
+            available=sdk_available,
+            status=status,  # type: ignore[arg-type]
+            version=sdk_version,
+            detail=detail,
+            installHint="pip install google-antigravity",
+            isDefault=is_default,
+            capabilities=AgentCapabilities(
+                streaming=True,
+                thoughts=True,
+                tools=True,
+                images=True,
+                resume=True,
+                cancel=True,
+                acp=False,
+            ),
+        )
+
+    def list_agents(self) -> list[AgentRuntimeInfo]:
+        return [self.probe_info(is_default=True)]
 
     def _build_local_config(
         self,
@@ -202,7 +256,11 @@ class AntigravitySdkRuntime(AgentRuntime):
         model: str | None,
         emit: RuntimeEventEmitter,
         system_instructions: str | None = None,
+        agent_id: str = "antigravity",
+        external_session_id: str | None = None,
+        on_external_session_id: ExternalSessionCallback | None = None,
     ) -> TurnHandle:
+        _ = (agent_id, external_session_id, on_external_session_id)
         from google.antigravity import types as ag_types
 
         cancelled_flag = asyncio.Event()

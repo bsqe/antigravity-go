@@ -27,6 +27,9 @@ binaries += collect_dynamic_libs("google.antigravity")
 bundled_cloudflared = Path("vendor/bin/cloudflared.exe")
 if bundled_cloudflared.is_file():
     binaries.append((str(bundled_cloudflared), "agy_bridge/bin"))
+bundled_frpc = Path("vendor/bin/frpc.exe")
+if bundled_frpc.is_file():
+    binaries.append((str(bundled_frpc), "agy_bridge/bin"))
 
 hiddenimports = []
 hiddenimports += collect_submodules("agy_bridge")

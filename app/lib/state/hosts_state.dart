@@ -110,12 +110,14 @@ class HostsNotifier extends AsyncNotifier<HostsState> {
       ..sort((a, b) {
         int rank(ChannelKind k) {
           switch (k) {
-            case ChannelKind.cloudflare:
+            case ChannelKind.relay:
               return 0;
-            case ChannelKind.tailscale:
+            case ChannelKind.cloudflare:
               return 1;
-            case ChannelKind.lan:
+            case ChannelKind.tailscale:
               return 2;
+            case ChannelKind.lan:
+              return 3;
           }
         }
 
@@ -233,6 +235,19 @@ class HostsNotifier extends AsyncNotifier<HostsState> {
     await _persist(cur.copyWith(activeHostId: hostId));
   }
 
+  Future<void> setFallbackHost(String primaryHostId, String? fallbackHostId) async {
+    final cur = state.valueOrNull ?? const HostsState();
+    final safeFallback =
+        (fallbackHostId != null && fallbackHostId != primaryHostId) ? fallbackHostId : null;
+    final updated = cur.hosts.map((h) {
+      if (h.id != primaryHostId) return h;
+      return safeFallback == null
+          ? h.copyWith(clearFallback: true)
+          : h.copyWith(fallbackHostId: safeFallback);
+    }).toList();
+    await _persist(cur.copyWith(hosts: updated));
+  }
+
   Future<void> updateHostEndpoints(String hostId, List<ChannelEndpoint> endpoints) async {
     final cur = state.valueOrNull ?? const HostsState();
     HostProfile? existing;
@@ -256,7 +271,10 @@ class HostsNotifier extends AsyncNotifier<HostsState> {
   Future<void> removeHost(String hostId) async {
     final cur = state.valueOrNull ?? const HostsState();
     await ref.read(secureStorageProvider).delete(key: 'agy_host_token_$hostId');
-    final remaining = cur.hosts.where((h) => h.id != hostId).toList();
+    final remaining = cur.hosts
+        .where((h) => h.id != hostId)
+        .map((h) => h.fallbackHostId == hostId ? h.copyWith(clearFallback: true) : h)
+        .toList();
     final nextActive = cur.activeHostId == hostId
         ? (remaining.isNotEmpty ? remaining.first.id : null)
         : cur.activeHostId;

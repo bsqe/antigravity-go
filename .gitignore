@@ -29,3 +29,19 @@ app/android/local.properties
 app/android/key.properties
 *.jks
 *.keystore
+
+# Promo video generator (keep source, exclude deps & rendered videos)
+promo/node_modules/
+promo/out/
+promo/public/audio/
+promo/debug.log
+
+# Cloud relay + standby runtime secrets & volumes
+deploy/cloud-relay-standby/.env
+deploy/cloud-relay-standby/frps.toml
+deploy/cloud-relay-standby/Caddyfile
+deploy/cloud-relay-standby/data/
+deploy/cloud-relay-standby/workspaces/
+deploy/cloud-relay-standby/caddy_data/
+deploy/cloud-relay-standby/caddy_config/
+

@@ -1,11 +1,14 @@
 # Antigravity-Go
 
-仿照 `dsh-Go` 架构设计的 **Google Antigravity 移动端远程操控套件**：
-- **100% 官方合规零改包**：电脑端基于官方公开的 `google-antigravity` Python SDK 与 Antigravity 2.0 原生 **Plugin / Sidecar / Hooks** 机制运行，跨 Windows / macOS / Linux。
+仿照 `dsh-Go` 架构设计的 **多 Agent 移动端远程操控套件**（原生支持 **Google Antigravity / DeepSeek Harness / Claude Code / OpenAI Codex CLI / Gemini CLI** 及任意 ACP 协议 Agent）：
+- **插件化多引擎后端（RuntimeRegistry + 通用 ACP 引擎）**：
+  - **Google Antigravity**：内置官方 `google-antigravity` Python SDK 与 Antigravity 2.0 原生 Plugin / Sidecar / Hooks；
+  - **DeepSeek Harness (`dsh`) & Gemini CLI (`gemini`)**：通过标准 **ACP (Agent Client Protocol, JSON-RPC 2.0 over stdio)** 通用引擎原生驱动（`dsh --profile acp` / `gemini --acp`），并支持在 `bridge-config.json` 中零代码扩展任意自定义 ACP Agent；
+  - **Claude Code (`claude`) & OpenAI Codex CLI (`codex`)**：原生 Headless 流式 JSON 适配器，自动保留多轮会话（`--resume` / `exec resume`）并复用本机登录态。
 - **跨网极速连接**：局域网扫码配对 + **48 位随机配对口令 + 设备令牌 SHA-256 存证**，自动融合并并行测速 **LAN / Tailscale / Cloudflare Tunnel** 三通道择优连接。
 - **电脑端对话同步 & 一键接力续聊**：只读扫描本机 `~/.gemini/antigravity/brain/` 下的桌面 Antigravity 对话记录（含思考过程、工具调用与 `implementation_plan.md` 等 Artifact），手机端一键导入历史并带上下文接力继续操作，支持增量同步电脑新增轮次。
-- **可控三档远程权限**：支持在手机设置页或命令行随时切换 `read_only`（默认只读）/ `edit_files`（允许改工作区文件）/ `full`（改文件 + 执行命令）。
-- **原生 Flutter 客户端**：纯 Dart 协议包 `packages/agy_client` + Flutter/Riverpod 原生 App（`app/`），支持多主机切换、多项目工作区、电脑对话同步与接力、思考过程折叠卡片、Markdown 渲染、相册/拍照发图与中途停止生成。
+- **统一三档远程权限护栏**：支持在手机设置页或命令行随时切换 `read_only`（默认只读）/ `edit_files`（允许改工作区文件）/ `full`（改文件 + 执行命令），自动映射至 Antigravity SDK、ACP 权限回调、Claude Code `--permission-mode` 与 Codex `--sandbox`。
+- **原生 Flutter 客户端**：纯 Dart 协议包 `packages/agy_client` + Flutter/Riverpod 原生 App（`app/`），支持多主机切换、新建会话自由选 Agent 引擎、多项目工作区、电脑对话同步与接力、思考过程折叠卡片、Markdown 渲染、相册/拍照发图与中途停止生成。
 
 ---
 
@@ -42,6 +45,7 @@
 | `packages/agy_client/` | 纯 Dart 协议客户端 SDK（零 Flutter 依赖，含多通道并行测速与 WS 断线补发） |
 | `app/` | Flutter 原生手机 App（Android + iOS） |
 | `scripts/` | Windows / macOS / Linux 插件一键安装脚本与 Windows `.exe` 打包脚本（`build-exe.ps1`） |
+| `deploy/cloud-relay-standby/` | 2G 云服务器 Docker Compose 一键部署包（主机固定 FRP 中转 + 主机离线云端备用 Bridge） |
 | `.github/workflows/ci.yml` | Python `pytest` + Windows 便携版 `.exe` 打包 + Dart/Flutter 测试 + 云端自动构建 Android APK |
 
 ---
@@ -80,9 +84,17 @@ python -m venv .venv
 启动后终端会打印本机 LAN / Tailscale / Cloudflare 地址和**配对二维码**。
 
 - 查看二维码：`python -m agy_bridge.main pair`
+- 查看本机已检测的 Agent 引擎（Antigravity / DeepSeek Harness / Claude Code / Codex / Gemini CLI）：`python -m agy_bridge.main agents`
 - 轮换 48 位配对口令（旧码立即作废）：`python -m agy_bridge.main reset-token`
 - 启用免登录 Cloudflare 临时外网隧道（需本机已安装 `cloudflared`）：启动时追加 `--cloudflared quick`
 - 设置远程工具权限档位（默认 `read_only` 只读安全模式）：启动时追加 `--tool-policy edit_files` 或 `--tool-policy full`（也可在手机 App「主机与通道设置」中随时切换）
+
+#### 接入 DeepSeek Harness (`dsh`) / Claude Code / Codex / Gemini CLI
+
+Bridge 会自动扫描宿主机 `PATH` 中已安装的编码 Agent，无需额外打包：
+- **DeepSeek Harness**：安装 `@deepseek-ai/dsh` 并配置环境变量 `DEEPSEEK_API_KEY`（或在 `bridge-config.json` 中填写 `deepseek_api_key` / `dsh_home`），Bridge 会以 `dsh --profile acp` 自动托管会话与权限；
+- **Claude Code / OpenAI Codex CLI / Gemini CLI**：只要本机已安装 `claude` / `codex` / `gemini` 并完成一次命令行登录，在手机端点击「新建会话」即可直接选用；
+- **自定义 ACP Agent**：在 `~/.antigravity-go/bridge-config.json` 的 `custom_acp_agents` 数组中填写 `id`、`name`、`command`、`args` 即可零代码接入任何支持 ACP 协议的 Agent。
 
 ### 2. 挂载为 Antigravity 2.0 原生插件 / Sidecar（可选）
 

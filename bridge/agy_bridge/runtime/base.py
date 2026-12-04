@@ -1,4 +1,4 @@
-"""Abstract runtime contract decoupling Bridge API/WS from the underlying Agent SDK."""
+"""Abstract runtime contract decoupling Bridge API/WS from underlying Agent engines."""
 
 from __future__ import annotations
 
@@ -7,11 +7,16 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..store import AttachmentDiskRecord
 
+if TYPE_CHECKING:
+    from ..config import BridgeConfig
+    from ..protocol import AgentRuntimeInfo
+
 RuntimeEventEmitter = Callable[[str, dict[str, Any]], Awaitable[None]]
+ExternalSessionCallback = Callable[[str], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -48,6 +53,9 @@ class AgentRuntime(ABC):
         model: str | None,
         emit: RuntimeEventEmitter,
         system_instructions: str | None = None,
+        agent_id: str = "antigravity",
+        external_session_id: str | None = None,
+        on_external_session_id: ExternalSessionCallback | None = None,
     ) -> TurnHandle:
         """Start an asynchronous streaming turn and emit protocol deltas via `emit`."""
 
@@ -62,3 +70,10 @@ class AgentRuntime(ABC):
     @abstractmethod
     async def shutdown(self) -> None:
         """Gracefully close all active sessions and turns."""
+
+    def update_config(self, config: BridgeConfig) -> None:
+        """Apply updated Bridge configuration (e.g., tool policy, API keys)."""
+
+    def list_agents(self) -> list[AgentRuntimeInfo]:
+        """Discover available backend agents supported by this runtime."""
+        return []

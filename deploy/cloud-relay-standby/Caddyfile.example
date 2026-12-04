@@ -1,0 +1,10 @@
+# Optional HTTPS reverse proxy (enable with: docker compose --profile https up -d)
+# Replace pc.example.com and cloud.example.com with your real domains pointing to this server.
+
+pc.example.com {
+    reverse_proxy frps:18790
+}
+
+cloud.example.com {
+    reverse_proxy agy-bridge-standby:18791
+}

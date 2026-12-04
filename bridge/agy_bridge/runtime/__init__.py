@@ -1,5 +1,21 @@
-"""Agent runtime interface and official google-antigravity SDK implementation."""
+"""Pluggable Agent runtimes (Antigravity SDK, ACP/DeepSeek Harness/Gemini, Claude Code, Codex)."""
 
-from .base import AgentRuntime, RuntimeEventEmitter, TurnHandle
+from .acp_stdio import AcpAgentSpec, AcpStdioRuntime
+from .antigravity_sdk import AntigravitySdkRuntime
+from .base import AgentRuntime, ExternalSessionCallback, RuntimeEventEmitter, TurnHandle
+from .claude_code import ClaudeCodeRuntime
+from .codex_cli import CodexCliRuntime
+from .registry import MultiAgentRuntime
 
-__all__ = ["AgentRuntime", "RuntimeEventEmitter", "TurnHandle"]
+__all__ = [
+    "AcpAgentSpec",
+    "AcpStdioRuntime",
+    "AgentRuntime",
+    "AntigravitySdkRuntime",
+    "ClaudeCodeRuntime",
+    "CodexCliRuntime",
+    "ExternalSessionCallback",
+    "MultiAgentRuntime",
+    "RuntimeEventEmitter",
+    "TurnHandle",
+]

@@ -75,6 +75,12 @@ class AgyHttpApi {
     return PairResult.fromJson(_decode(res) as Map<String, dynamic>);
   }
 
+  Future<List<AgentRuntimeInfo>> listAgents() async {
+    final res = await _http.get(_uri('/api/v1/agents'), headers: authHeaders);
+    final list = _decode(res) as List<dynamic>;
+    return list.whereType<Map<String, dynamic>>().map(AgentRuntimeInfo.fromJson).toList();
+  }
+
   Future<List<ProjectInfo>> listProjects() async {
     final res = await _http.get(_uri('/api/v1/projects'), headers: authHeaders);
     final list = _decode(res) as List<dynamic>;
@@ -108,6 +114,7 @@ class AgyHttpApi {
     required String projectId,
     String title = 'New Conversation',
     String? model,
+    String? agentId,
   }) async {
     final res = await _http.post(
       _uri('/api/v1/sessions'),
@@ -116,6 +123,7 @@ class AgyHttpApi {
         'projectId': projectId,
         'title': title,
         if (model != null && model.isNotEmpty) 'model': model,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
       }),
     );
     return SessionInfo.fromJson(_decode(res) as Map<String, dynamic>);
@@ -250,6 +258,7 @@ class AgyHttpApi {
   Future<BridgeSettings> updateSettings({
     String? toolPolicy,
     String? defaultModel,
+    String? defaultAgentId,
   }) async {
     final res = await _http.post(
       _uri('/api/v1/settings'),
@@ -257,6 +266,7 @@ class AgyHttpApi {
       body: jsonEncode({
         if (toolPolicy != null) 'toolPolicy': toolPolicy,
         if (defaultModel != null) 'defaultModel': defaultModel,
+        if (defaultAgentId != null && defaultAgentId.isNotEmpty) 'defaultAgentId': defaultAgentId,
       }),
     );
     return BridgeSettings.fromJson(_decode(res) as Map<String, dynamic>);

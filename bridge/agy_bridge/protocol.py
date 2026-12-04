@@ -60,6 +60,7 @@ class SessionCreate(BaseModel):
     projectId: str = Field(min_length=1, max_length=64)
     title: str = Field(default="New Conversation", min_length=1, max_length=200)
     model: str | None = Field(default=None, max_length=120)
+    agentId: str | None = Field(default=None, max_length=64)
 
 
 class SessionUpdate(BaseModel):
@@ -72,12 +73,41 @@ class SessionInfo(BaseModel):
     projectId: str
     projectName: str
     title: str
+    agentId: str = "antigravity"
     model: str | None = None
     status: Literal["idle", "running", "error"] = "idle"
     lastSeq: int = 0
     sourceDesktopId: str | None = None
     createdAtMs: int
     updatedAtMs: int
+
+
+# ── Multi-Agent Runtime Discovery ─────────────────────────────────────────────
+
+
+class AgentCapabilities(BaseModel):
+    streaming: bool = True
+    thoughts: bool = True
+    tools: bool = True
+    images: bool = False
+    resume: bool = True
+    cancel: bool = True
+    acp: bool = False
+
+
+class AgentRuntimeInfo(BaseModel):
+    id: str
+    name: str
+    shortLabel: str
+    kind: Literal["sdk", "acp", "cli"]
+    available: bool
+    status: Literal["ready", "not_installed", "needs_auth", "error"]
+    version: str | None = None
+    executablePath: str | None = None
+    detail: str = ""
+    installHint: str = ""
+    isDefault: bool = False
+    capabilities: AgentCapabilities = Field(default_factory=AgentCapabilities)
 
 
 # ── Messages & Attachments ────────────────────────────────────────────────────
@@ -128,7 +158,7 @@ class MessagesPageResponse(BaseModel):
 
 
 class ChannelEndpoint(BaseModel):
-    kind: Literal["lan", "tailscale", "cloudflare"]
+    kind: Literal["lan", "tailscale", "relay", "cloudflare"]
     label: str
     baseUrl: str
     available: bool = True
@@ -137,6 +167,7 @@ class ChannelEndpoint(BaseModel):
 
 class ChannelsStatusResponse(BaseModel):
     hostName: str
+    hostRole: Literal["primary", "standby"] = "primary"
     port: int
     pairingUri: str
     endpoints: list[ChannelEndpoint]
@@ -145,6 +176,10 @@ class ChannelsStatusResponse(BaseModel):
     cloudflaredMode: Literal["off", "quick", "named"]
     cloudflaredRunning: bool
     hasNamedTunnelToken: bool
+    frpcInstalled: bool = False
+    relayEnabled: bool = False
+    relayRunning: bool = False
+    relayPublicUrl: str = ""
 
 
 class TunnelConfigRequest(BaseModel):
@@ -204,6 +239,7 @@ class DesktopSyncResponse(BaseModel):
 class BridgeSettingsResponse(BaseModel):
     toolPolicy: Literal["read_only", "edit_files", "full"] = "read_only"
     defaultModel: str = ""
+    defaultAgentId: str = "antigravity"
     desktopBrainDir: str = ""
     desktopSyncAvailable: bool = False
 
@@ -211,6 +247,7 @@ class BridgeSettingsResponse(BaseModel):
 class BridgeSettingsUpdateRequest(BaseModel):
     toolPolicy: Literal["read_only", "edit_files", "full"] | None = None
     defaultModel: str | None = Field(default=None, max_length=120)
+    defaultAgentId: str | None = Field(default=None, max_length=64)
 
 
 # ── Antigravity Hooks ─────────────────────────────────────────────────────────

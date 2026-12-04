@@ -1,0 +1,2 @@
+# Ensure shell scripts always stay LF so Linux/Docker never sees CRLF
+*.sh text eol=lf

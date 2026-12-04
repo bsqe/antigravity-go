@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/projects_sessions_state.dart';
 import '../hosts/qr_pair_screen.dart';
 
 class ChannelStatusScreen extends ConsumerStatefulWidget {
@@ -16,6 +17,7 @@ class ChannelStatusScreen extends ConsumerStatefulWidget {
 class _ChannelStatusScreenState extends ConsumerState<ChannelStatusScreen> {
   ChannelsStatus? _remoteStatus;
   BridgeSettings? _settings;
+  List<AgentRuntimeInfo> _agents = const [];
   bool _togglingTunnel = false;
   bool _updatingPolicy = false;
   String? _tunnelError;
@@ -38,6 +40,38 @@ class _ChannelStatusScreenState extends ConsumerState<ChannelStatusScreen> {
       final settings = await api.getSettings();
       if (mounted) setState(() => _settings = settings);
     } catch (_) {}
+    try {
+      final agents = await api.listAgents();
+      if (mounted) setState(() => _agents = agents);
+    } catch (_) {}
+  }
+
+  Future<void> _setDefaultAgent(String agentId) async {
+    final api = ref.read(activeConnectionProvider).httpApi;
+    if (api == null || _updatingPolicy) return;
+    setState(() {
+      _updatingPolicy = true;
+      _policyError = null;
+    });
+    try {
+      final updated = await api.updateSettings(defaultAgentId: agentId);
+      final agents = await api.listAgents().catchError((_) => _agents);
+      if (mounted) {
+        setState(() {
+          _settings = updated;
+          _agents = agents;
+          _updatingPolicy = false;
+        });
+      }
+      ref.read(workspaceProvider.notifier).setSelectedAgent(agentId);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _updatingPolicy = false;
+          _policyError = err.toString();
+        });
+      }
+    }
   }
 
   Future<void> _updateToolPolicy(String policy) async {
@@ -134,18 +168,56 @@ class _ChannelStatusScreenState extends ConsumerState<ChannelStatusScreen> {
             )
           else
             ...hostsState.hosts.map((h) {
-              final selected = h.id == hostsState.activeHost?.id;
+              final activeHost = hostsState.activeHost;
+              final selected = h.id == activeHost?.id;
+              final isCurrentFallback =
+                  !selected && activeHost != null && activeHost.fallbackHostId == h.id;
+              final subtitleParts = <String>['${h.endpoints.length} 条通道'];
+              if (selected && h.fallbackHostId != null) {
+                subtitleParts.add('已绑定离线备用机');
+              } else if (isCurrentFallback) {
+                subtitleParts.add('当前主机的离线备用机');
+              }
               return Card(
                 child: ListTile(
                   leading: Icon(
-                    selected ? Icons.radio_button_checked : Icons.computer,
-                    color: selected ? Theme.of(context).colorScheme.primary : null,
+                    selected
+                        ? Icons.radio_button_checked
+                        : isCurrentFallback
+                            ? Icons.cloud_done_outlined
+                            : Icons.computer,
+                    color: selected
+                        ? Theme.of(context).colorScheme.primary
+                        : isCurrentFallback
+                            ? Colors.teal
+                            : null,
                   ),
                   title: Text(h.name),
-                  subtitle: Text('${h.endpoints.length} 条通道'),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () => ref.read(hostsProvider.notifier).removeHost(h.id),
+                  subtitle: Text(subtitleParts.join(' · ')),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!selected && activeHost != null)
+                        IconButton(
+                          tooltip: isCurrentFallback ? '取消离线备用机' : '设为当前主机的离线备用机',
+                          icon: Icon(
+                            isCurrentFallback
+                                ? Icons.shield_rounded
+                                : Icons.shield_outlined,
+                            color: isCurrentFallback ? Colors.teal : null,
+                          ),
+                          onPressed: () => ref
+                              .read(hostsProvider.notifier)
+                              .setFallbackHost(
+                                activeHost.id,
+                                isCurrentFallback ? null : h.id,
+                              ),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () => ref.read(hostsProvider.notifier).removeHost(h.id),
+                      ),
+                    ],
                   ),
                   onTap: () => ref.read(hostsProvider.notifier).selectHost(h.id),
                 ),
@@ -193,6 +265,23 @@ class _ChannelStatusScreenState extends ConsumerState<ChannelStatusScreen> {
             Card(
               child: Column(
                 children: [
+                  ListTile(
+                    leading: const Icon(Icons.dns_outlined),
+                    title: const Text('自有云服务器固定中转 (FRP)'),
+                    subtitle: Text(
+                      _remoteStatus!.relayEnabled
+                          ? (_remoteStatus!.relayRunning
+                              ? '运行中 · ${_remoteStatus!.relayPublicUrl}'
+                              : '已配置 (${_remoteStatus!.relayPublicUrl})，等待重连')
+                          : (_remoteStatus!.hostRole == 'standby' &&
+                                  _remoteStatus!.relayPublicUrl.isNotEmpty
+                              ? '云端备用机固定入口 · ${_remoteStatus!.relayPublicUrl}'
+                              : (_remoteStatus!.frpcInstalled
+                                  ? '已检测到 frpc，运行 setup-relay 即可绑定固定服务器'
+                                  : '未启用自有服务器中转')),
+                    ),
+                  ),
+                  const Divider(height: 1),
                   ListTile(
                     leading: const Icon(Icons.vpn_lock_outlined),
                     title: const Text('Tailscale 私网'),
@@ -266,8 +355,63 @@ class _ChannelStatusScreenState extends ConsumerState<ChannelStatusScreen> {
               ),
             ),
           ],
+          if (_agents.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            Text('电脑端已检测的 Agent 引擎', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  for (var i = 0; i < _agents.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    _buildAgentTile(context, _agents[i]),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ],
       ),
+    );
+  }
+
+  Widget _buildAgentTile(BuildContext context, AgentRuntimeInfo ag) {
+    final isDefault = ag.isDefault || _settings?.defaultAgentId == ag.id;
+    final color = ag.isReady
+        ? Colors.green
+        : ag.status == 'needs_auth'
+            ? Colors.orange
+            : Theme.of(context).colorScheme.outline;
+    final statusLabel = ag.isReady
+        ? '已就绪'
+        : ag.status == 'needs_auth'
+            ? '待配置 Key'
+            : '未安装';
+
+    return ListTile(
+      enabled: ag.available && !_updatingPolicy,
+      leading: Icon(
+        isDefault
+            ? Icons.radio_button_checked
+            : ag.available
+                ? Icons.radio_button_unchecked
+                : Icons.download_for_offline_outlined,
+        color: isDefault ? Theme.of(context).colorScheme.primary : color,
+      ),
+      title: Text(ag.version != null ? '${ag.name} (${ag.version})' : ag.name),
+      subtitle: Text(
+        ag.available
+            ? '${ag.kind.toUpperCase()} · ${ag.detail}'
+            : '${ag.detail}${ag.installHint.isNotEmpty ? '\n安装: ${ag.installHint}' : ''}',
+      ),
+      trailing: Chip(
+        label: Text(
+          isDefault ? '默认 · $statusLabel' : statusLabel,
+          style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
+        ),
+        visualDensity: VisualDensity.compact,
+      ),
+      onTap: ag.available && !isDefault ? () => _setDefaultAgent(ag.id) : null,
     );
   }
 

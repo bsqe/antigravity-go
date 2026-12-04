@@ -15,8 +15,9 @@ from . import __version__
 from .api.app import create_app
 from .api.routes_channels import collect_channel_status
 from .config import ConfigManager, validate_workspace_path
+from .runtime import MultiAgentRuntime
 from .store import BridgeStore
-from .tunnels import CloudflaredManager, render_ascii_qr
+from .tunnels import CloudflaredManager, FrpRelayManager, render_ascii_qr
 
 
 def _ensure_stdio() -> None:
@@ -45,10 +46,14 @@ def _ensure_stdio() -> None:
             pass
 
 
-def _print_pairing_banner(cfg_mgr: ConfigManager, cf_mgr: CloudflaredManager) -> None:
-    status = collect_channel_status(cfg_mgr, cf_mgr)
+def _print_pairing_banner(
+    cfg_mgr: ConfigManager,
+    cf_mgr: CloudflaredManager,
+    relay_mgr: FrpRelayManager | None = None,
+) -> None:
+    status = collect_channel_status(cfg_mgr, cf_mgr, relay_mgr)
     print(f"\n=== Antigravity-Go Bridge v{__version__} ===")
-    print(f"Host Name   : {status.hostName}")
+    print(f"Host Name   : {status.hostName} (role={status.hostRole})")
     print(f"Listen Port : {status.port}")
     print(f"Auth Mode   : {cfg_mgr.config.auth_mode}")
     print(f"Tool Policy : {cfg_mgr.config.effective_tool_policy()}")
@@ -122,6 +127,14 @@ def cmd_start(args: argparse.Namespace) -> int:
         updates["bind_host"] = "127.0.0.1"
     elif args.host is not None:
         updates["bind_host"] = args.host
+    if getattr(args, "host_name", None):
+        updates["host_name"] = args.host_name.strip()
+    if getattr(args, "host_role", None):
+        updates["host_role"] = args.host_role
+    if getattr(args, "public_url", None) is not None:
+        updates["public_base_url"] = args.public_url.strip().rstrip("/")
+    if getattr(args, "disable_lan", False):
+        updates["lan_enabled"] = False
     if args.auth_mode is not None:
         updates["auth_mode"] = args.auth_mode
     if args.cloudflared is not None:
@@ -137,38 +150,55 @@ def cmd_start(args: argparse.Namespace) -> int:
         cfg = cfg_mgr.save(cfg.model_copy(update=updates))
 
     cf_mgr = CloudflaredManager(cfg.port)
+    relay_mgr = FrpRelayManager(cfg.port, cfg_mgr.data_dir)
     is_double_click = bool(getattr(args, "double_click_mode", False))
+    # If self-hosted server relay is configured, prefer it over random Cloudflare Quick Tunnel
     auto_quick = (
         is_double_click
+        and not cfg.relay_enabled
         and cf_mgr.installed
         and cfg.cloudflared_mode == "off"
         and not args.local_only
     )
-    expect_tunnel = (
+    expect_cf = (
         (auto_quick or cfg.cloudflared_mode in ("quick", "named"))
         and cf_mgr.installed
         and not args.local_only
     )
+    expect_relay = cfg.relay_enabled and not args.local_only
 
     on_tunnel_ready = None
     if not args.managed:
-        if expect_tunnel:
-            print(
-                "\n[Cloudflare] 正在启动内置公网加密隧道（免注册，支持 5G 远距离连接），请稍候 2-5 秒...",
-                flush=True,
-            )
+        if expect_relay or expect_cf:
+            if expect_relay:
+                print(
+                    f"\n[Server Relay] 正在连接自有云服务器固定中转 ({cfg.relay_server_addr}:{cfg.relay_server_port})...",
+                    flush=True,
+                )
+            if expect_cf:
+                print(
+                    "\n[Cloudflare] 正在启动内置公网加密隧道（免注册，支持 5G 远距离连接），请稍候 2-5 秒...",
+                    flush=True,
+                )
 
             def _after_tunnel_ready() -> None:
-                if cf_mgr.state.running and cf_mgr.state.public_url:
-                    print(f"[Cloudflare] 公网隧道已就绪: {cf_mgr.state.public_url}", flush=True)
-                else:
-                    detail = cf_mgr.state.last_error or "网络不可达"
-                    print(f"[WARN] Cloudflare 隧道未就绪（{detail}），已自动回退为局域网模式。", flush=True)
-                _print_pairing_banner(cfg_mgr, cf_mgr)
+                if expect_relay:
+                    if relay_mgr.state.running and relay_mgr.state.public_url:
+                        print(f"[Server Relay] 固定中转已就绪: {relay_mgr.state.public_url}", flush=True)
+                    else:
+                        detail = relay_mgr.state.last_error or "连接失败"
+                        print(f"[WARN] 自有服务器中转未就绪（{detail}）", flush=True)
+                if expect_cf:
+                    if cf_mgr.state.running and cf_mgr.state.public_url:
+                        print(f"[Cloudflare] 公网隧道已就绪: {cf_mgr.state.public_url}", flush=True)
+                    else:
+                        detail = cf_mgr.state.last_error or "网络不可达"
+                        print(f"[WARN] Cloudflare 隧道未就绪（{detail}），已自动回退为局域网模式。", flush=True)
+                _print_pairing_banner(cfg_mgr, cf_mgr, relay_mgr)
 
             on_tunnel_ready = _after_tunnel_ready
         else:
-            _print_pairing_banner(cfg_mgr, cf_mgr)
+            _print_pairing_banner(cfg_mgr, cf_mgr, relay_mgr)
 
     logging.basicConfig(
         level=logging.WARNING if args.managed else logging.INFO,
@@ -177,6 +207,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     app = create_app(
         config_manager=cfg_mgr,
         tunnel_manager=cf_mgr,
+        relay_manager=relay_mgr,
         auto_start_tunnel=not args.local_only,
         force_quick_tunnel=auto_quick,
         on_tunnel_ready=on_tunnel_ready,
@@ -194,7 +225,44 @@ def cmd_start(args: argparse.Namespace) -> int:
 def cmd_pair(args: argparse.Namespace) -> int:
     cfg_mgr = ConfigManager(args.data_dir)
     cf_mgr = CloudflaredManager(cfg_mgr.config.port)
-    _print_pairing_banner(cfg_mgr, cf_mgr)
+    relay_mgr = FrpRelayManager(cfg_mgr.config.port, cfg_mgr.data_dir)
+    _print_pairing_banner(cfg_mgr, cf_mgr, relay_mgr)
+    return 0
+
+
+def cmd_setup_relay(args: argparse.Namespace) -> int:
+    cfg_mgr = ConfigManager(args.data_dir)
+    cfg = cfg_mgr.config
+    if args.disable:
+        cfg = cfg_mgr.save(cfg.model_copy(update={"relay_enabled": False}))
+        print(f"已关闭自有服务器中转（配置文件: {cfg_mgr.config_path}）。")
+        return 0
+
+    server_addr = (args.server or "").strip()
+    token = (args.token or "").strip()
+    if not server_addr or not token:
+        raise ValueError("必须提供 --server <服务器IP或域名> 和 --token <中转鉴权口令>")
+
+    public_url = (args.public_url or "").strip().rstrip("/")
+    updated = cfg.model_copy(
+        update={
+            "relay_enabled": True,
+            "relay_server_addr": server_addr,
+            "relay_server_port": args.server_port,
+            "relay_auth_token": token,
+            "relay_remote_port": args.remote_port,
+            "relay_public_url": public_url,
+            "relay_use_tls": not args.no_tls,
+            "cloudflared_mode": "off",
+        }
+    )
+    cfg = cfg_mgr.save(updated)
+    relay_mgr = FrpRelayManager(cfg.port, cfg_mgr.data_dir)
+    print("已保存自有云服务器固定中转配置：")
+    print(f"  Server     : {cfg.relay_server_addr}:{cfg.relay_server_port} (TLS={'on' if cfg.relay_use_tls else 'off'})")
+    print(f"  Public URL : {cfg.effective_relay_public_url()}")
+    print(f"  frpc Ready : {'Yes' if relay_mgr.installed else 'No (请将 frpc.exe 放入 bridge/vendor/bin 或 PATH)'}")
+    print("\n下次启动 Bridge 时将自动连上你的云服务器固定入口，不再依赖随机 Cloudflare 域名。")
     return 0
 
 
@@ -222,6 +290,23 @@ def cmd_add_project(args: argparse.Namespace) -> int:
         print(f"Registered project: {proj.id} ({proj.name}) -> {proj.path}")
     finally:
         store.close()
+    return 0
+
+
+def cmd_agents(args: argparse.Namespace) -> int:
+    cfg_mgr = ConfigManager(args.data_dir)
+    rt = MultiAgentRuntime(cfg_mgr.config, cfg_mgr.data_dir)
+    agents = rt.list_agents()
+    print(f"Detected Coding Agent Runtimes ({len(agents)} total):")
+    for ag in agents:
+        tag = "[DEFAULT] " if ag.isDefault else ""
+        ver = f" ({ag.version})" if ag.version else ""
+        print(f"  - {ag.id:<18} {tag}{ag.name}{ver}")
+        print(f"      status : {ag.status} | kind={ag.kind} | {ag.detail}")
+        if ag.executablePath:
+            print(f"      path   : {ag.executablePath}")
+        elif not ag.available and ag.installHint:
+            print(f"      install: {ag.installHint}")
     return 0
 
 
@@ -265,6 +350,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--port", type=int, default=None, help="Bind port (default: 18790)")
     p_start.add_argument("--local-only", action="store_true", help="Bind strictly to 127.0.0.1")
     p_start.add_argument("--managed", action="store_true", help="Run quietly under Antigravity Sidecar")
+    p_start.add_argument("--host-name", default=None, help="Override displayed host name")
+    p_start.add_argument("--host-role", choices=["primary", "standby"], default=None, help="Host role (primary or standby)")
+    p_start.add_argument("--public-url", default=None, help="Fixed public base URL (e.g. http://<VPS_IP>:18791)")
+    p_start.add_argument("--disable-lan", action="store_true", help="Omit private LAN IPs from pairing QR (useful on cloud VPS)")
     p_start.add_argument("--auth-mode", choices=["api_key", "vertex"], default=None)
     p_start.add_argument("--cloudflared", choices=["off", "quick", "named"], default=None)
     p_start.add_argument(
@@ -294,6 +383,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", help="Show bridge configuration and channel diagnostics")
     p_status.set_defaults(func=cmd_status)
+
+    p_agents = sub.add_parser("agents", help="List discovered coding agent runtimes (Antigravity, DeepSeek Harness, Claude Code, Codex, Gemini CLI)")
+    p_agents.set_defaults(func=cmd_agents)
+
+    p_relay = sub.add_parser("setup-relay", help="Configure fixed self-hosted FRP server relay for this desktop host")
+    p_relay.add_argument("--server", default="", help="Cloud server public IP or domain")
+    p_relay.add_argument("--server-port", type=int, default=7000, help="FRP server control port (default: 7000)")
+    p_relay.add_argument("--remote-port", type=int, default=18790, help="Exposed public port mapped on cloud server (default: 18790)")
+    p_relay.add_argument("--token", default="", help="FRP auth token generated by setup-server.sh")
+    p_relay.add_argument("--public-url", default="", help="Optional public URL override (e.g. https://pc.example.com)")
+    p_relay.add_argument("--no-tls", action="store_true", help="Disable FRP transport TLS")
+    p_relay.add_argument("--disable", action="store_true", help="Disable self-hosted server relay")
+    p_relay.set_defaults(func=cmd_setup_relay)
     return parser
 
 

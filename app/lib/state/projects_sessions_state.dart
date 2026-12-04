@@ -9,6 +9,8 @@ class WorkspaceState {
   const WorkspaceState({
     this.projects = const [],
     this.sessions = const [],
+    this.agents = const [],
+    this.selectedAgentId = 'antigravity',
     this.selectedProjectId,
     this.activeSessionId,
     this.loading = false,
@@ -17,6 +19,8 @@ class WorkspaceState {
 
   final List<ProjectInfo> projects;
   final List<SessionInfo> sessions;
+  final List<AgentRuntimeInfo> agents;
+  final String selectedAgentId;
   final String? selectedProjectId;
   final String? activeSessionId;
   final bool loading;
@@ -35,9 +39,18 @@ class WorkspaceState {
     return null;
   }
 
+  AgentRuntimeInfo? agentById(String id) {
+    for (final a in agents) {
+      if (a.id == id) return a;
+    }
+    return null;
+  }
+
   WorkspaceState copyWith({
     List<ProjectInfo>? projects,
     List<SessionInfo>? sessions,
+    List<AgentRuntimeInfo>? agents,
+    String? selectedAgentId,
     String? selectedProjectId,
     bool clearProjectFilter = false,
     String? activeSessionId,
@@ -49,6 +62,8 @@ class WorkspaceState {
     return WorkspaceState(
       projects: projects ?? this.projects,
       sessions: sessions ?? this.sessions,
+      agents: agents ?? this.agents,
+      selectedAgentId: selectedAgentId ?? this.selectedAgentId,
       selectedProjectId:
           clearProjectFilter ? null : (selectedProjectId ?? this.selectedProjectId),
       activeSessionId:
@@ -104,16 +119,31 @@ class WorkspaceNotifier extends Notifier<WorkspaceState> {
     if (api == null) return;
     state = state.copyWith(loading: true, clearError: true);
     try {
-      final results = await Future.wait([api.listProjects(), api.listSessions()]);
+      final results = await Future.wait([
+        api.listProjects(),
+        api.listSessions(),
+        api.listAgents().catchError((_) => const <AgentRuntimeInfo>[]),
+      ]);
       final projects = results[0] as List<ProjectInfo>;
       final sessions = results[1] as List<SessionInfo>;
+      final agents = results[2] as List<AgentRuntimeInfo>;
       var activeId = state.activeSessionId;
       if (activeId == null || !sessions.any((s) => s.id == activeId)) {
         activeId = sessions.isNotEmpty ? sessions.first.id : null;
       }
+      var nextAgentId = state.selectedAgentId;
+      if (agents.isNotEmpty && !agents.any((a) => a.id == nextAgentId)) {
+        final def = agents.where((a) => a.isDefault).toList();
+        final ready = agents.where((a) => a.isReady).toList();
+        nextAgentId = def.isNotEmpty
+            ? def.first.id
+            : (ready.isNotEmpty ? ready.first.id : agents.first.id);
+      }
       state = state.copyWith(
         projects: projects,
         sessions: sessions,
+        agents: agents,
+        selectedAgentId: nextAgentId,
         activeSessionId: activeId,
         clearActiveSession: activeId == null,
         loading: false,
@@ -121,6 +151,10 @@ class WorkspaceNotifier extends Notifier<WorkspaceState> {
     } catch (err) {
       state = state.copyWith(loading: false, error: err.toString());
     }
+  }
+
+  void setSelectedAgent(String agentId) {
+    state = state.copyWith(selectedAgentId: agentId);
   }
 
   void setProjectFilter(String? projectId) {
@@ -146,17 +180,21 @@ class WorkspaceNotifier extends Notifier<WorkspaceState> {
     required String projectId,
     String title = 'New Conversation',
     String? model,
+    String? agentId,
   }) async {
     final api = ref.read(activeConnectionProvider).httpApi;
     if (api == null) throw StateError('Not connected');
+    final effectiveAgent = agentId ?? state.selectedAgentId;
     final created = await api.createSession(
       projectId: projectId,
       title: title,
       model: model,
+      agentId: effectiveAgent,
     );
     state = state.copyWith(
       sessions: [created, ...state.sessions],
       activeSessionId: created.id,
+      selectedAgentId: created.agentId,
     );
     return created;
   }

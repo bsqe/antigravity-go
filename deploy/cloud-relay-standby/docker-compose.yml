@@ -1,0 +1,59 @@
+services:
+  # Role 1: Ultra-lightweight FRP relay server (~15 MB RAM) giving your Home PC a fixed public endpoint
+  frps:
+    image: ${FRPS_IMAGE:-snowdreamtech/frps:0.61.1}
+    container_name: agy-frps
+    restart: unless-stopped
+    mem_limit: 96m
+    volumes:
+      - ./frps.toml:/etc/frp/frps.toml:ro
+    ports:
+      - "${FRP_CONTROL_PORT:-7000}:7000"
+      - "${HOME_RELAY_PORT:-18790}:18790"
+
+  # Role 2: Cloud Standby agy-bridge (~80 MB idle) used automatically when your Home PC is offline
+  agy-bridge-standby:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-relay-standby/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+        INSTALL_DSH: ${INSTALL_DSH:-1}
+    container_name: agy-bridge-standby
+    restart: unless-stopped
+    mem_limit: 1200m
+    environment:
+      AGY_GO_HOME: /data
+      CLOUD_HOST_NAME: ${CLOUD_HOST_NAME:-Cloud-Standby}
+      CLOUD_PUBLIC_URL: ${CLOUD_PUBLIC_URL:-}
+      CLOUD_WORKSPACE_DIR: /srv/agy-workspaces/default
+      TOOL_POLICY: ${TOOL_POLICY:-edit_files}
+      DEFAULT_AGENT_ID: ${DEFAULT_AGENT_ID:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./data:/data
+      - ./workspaces:/srv/agy-workspaces
+    ports:
+      - "${CLOUD_STANDBY_PORT:-18791}:18791"
+
+  # Optional: Enable with `--profile https` only if you have an ICP-filed domain pointing to this server
+  caddy:
+    image: caddy:2-alpine
+    container_name: agy-caddy
+    profiles: ["https"]
+    restart: unless-stopped
+    mem_limit: 96m
+    depends_on:
+      - frps
+      - agy-bridge-standby
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy_data:/data
+      - ./caddy_config:/config
+    ports:
+      - "80:80"
+      - "443:443"

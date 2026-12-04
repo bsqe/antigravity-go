@@ -217,6 +217,7 @@ async def get_bridge_settings(
     return BridgeSettingsResponse(
         toolPolicy=cfg.effective_tool_policy(),
         defaultModel=cfg.default_model,
+        defaultAgentId=cfg.default_agent_id or "antigravity",
         desktopBrainDir=str(brain_dir),
         desktopSyncAvailable=brain_dir.is_dir(),
     )
@@ -236,6 +237,15 @@ async def update_bridge_settings(
         updates["sdk_allow_write_tools"] = body.toolPolicy == "full"
     if body.defaultModel is not None:
         updates["default_model"] = body.defaultModel.strip()
+    if body.defaultAgentId is not None and body.defaultAgentId.strip():
+        candidate_agent = body.defaultAgentId.strip()
+        runtime = getattr(request.app.state, "runtime", None)
+        if runtime is not None and hasattr(runtime, "has_agent") and not runtime.has_agent(candidate_agent):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported defaultAgentId: {candidate_agent}",
+            )
+        updates["default_agent_id"] = candidate_agent
 
     if updates:
         cfg = cfg_mgr.save(cfg.model_copy(update=updates))
@@ -247,6 +257,7 @@ async def update_bridge_settings(
     return BridgeSettingsResponse(
         toolPolicy=cfg.effective_tool_policy(),
         defaultModel=cfg.default_model,
+        defaultAgentId=cfg.default_agent_id or "antigravity",
         desktopBrainDir=str(brain_dir),
         desktopSyncAvailable=brain_dir.is_dir(),
     )

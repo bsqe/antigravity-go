@@ -10,6 +10,7 @@ from ..protocol import ChannelEndpoint, ChannelsStatusResponse, TunnelConfigRequ
 from ..store import DeviceRecord
 from ..tunnels import (
     CloudflaredManager,
+    FrpRelayManager,
     build_pairing_uri,
     detect_tailscale_endpoints,
     discover_lan_endpoints,
@@ -21,7 +22,9 @@ router = APIRouter(prefix="/api/v1/channels", tags=["channels"])
 
 
 def collect_channel_status(
-    cfg_mgr: ConfigManager, tunnel_mgr: CloudflaredManager
+    cfg_mgr: ConfigManager,
+    tunnel_mgr: CloudflaredManager,
+    relay_mgr: FrpRelayManager | None = None,
 ) -> ChannelsStatusResponse:
     cfg = cfg_mgr.config
     endpoints: list[ChannelEndpoint] = []
@@ -32,6 +35,32 @@ def collect_channel_status(
     ts_installed = is_tailscale_installed()
     if cfg.tailscale_enabled and ts_installed:
         endpoints.extend(detect_tailscale_endpoints(cfg.port))
+
+    # Fixed public endpoint (e.g. cloud standby VPS public IP/domain)
+    pub_url = cfg.public_base_url.strip().rstrip("/")
+    if pub_url:
+        endpoints.append(
+            ChannelEndpoint(
+                kind="relay",
+                label="Cloud Standby (Fixed)" if cfg.host_role == "standby" else "Public Endpoint (Fixed)",
+                baseUrl=pub_url,
+                available=True,
+            )
+        )
+
+    # Self-hosted FRP server relay for primary desktop PC
+    relay_ep = relay_mgr.current_endpoint(cfg) if relay_mgr is not None else None
+    if relay_ep is None and cfg.relay_enabled:
+        fallback_url = cfg.effective_relay_public_url()
+        if fallback_url:
+            relay_ep = ChannelEndpoint(
+                kind="relay",
+                label="Server Relay (Fixed)",
+                baseUrl=fallback_url,
+                available=False,
+            )
+    if relay_ep is not None and all(e.baseUrl != relay_ep.baseUrl for e in endpoints):
+        endpoints.append(relay_ep)
 
     cf_ep = tunnel_mgr.current_endpoint()
     if cf_ep is not None:
@@ -45,6 +74,7 @@ def collect_channel_status(
     effective_cf_mode = tunnel_mgr.state.mode if tunnel_mgr.state.running else cfg.cloudflared_mode
     return ChannelsStatusResponse(
         hostName=cfg.host_name,
+        hostRole=cfg.host_role,
         port=cfg.port,
         pairingUri=pairing_uri,
         endpoints=endpoints,
@@ -53,6 +83,10 @@ def collect_channel_status(
         cloudflaredMode=effective_cf_mode,
         cloudflaredRunning=tunnel_mgr.state.running,
         hasNamedTunnelToken=bool(cfg.cloudflared_token),
+        frpcInstalled=relay_mgr.installed if relay_mgr is not None else False,
+        relayEnabled=cfg.relay_enabled,
+        relayRunning=relay_mgr.state.running if relay_mgr is not None else False,
+        relayPublicUrl=cfg.effective_relay_public_url() or pub_url,
     )
 
 
@@ -63,7 +97,8 @@ async def get_channels_status(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
 ) -> ChannelsStatusResponse:
     tunnel_mgr: CloudflaredManager = request.app.state.tunnel_manager
-    return collect_channel_status(cfg_mgr, tunnel_mgr)
+    relay_mgr: FrpRelayManager | None = getattr(request.app.state, "relay_manager", None)
+    return collect_channel_status(cfg_mgr, tunnel_mgr, relay_mgr)
 
 
 @router.post("/tunnel", response_model=ChannelsStatusResponse)
@@ -74,12 +109,13 @@ async def configure_tunnel(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
 ) -> ChannelsStatusResponse:
     tunnel_mgr: CloudflaredManager = request.app.state.tunnel_manager
+    relay_mgr: FrpRelayManager | None = getattr(request.app.state, "relay_manager", None)
     cfg = cfg_mgr.config
 
     if body.mode == "off":
         await tunnel_mgr.stop()
         cfg_mgr.save(cfg.model_copy(update={"cloudflared_mode": "off"}))
-        return collect_channel_status(cfg_mgr, tunnel_mgr)
+        return collect_channel_status(cfg_mgr, tunnel_mgr, relay_mgr)
 
     if body.mode == "quick":
         state = await tunnel_mgr.start_quick()
@@ -89,7 +125,7 @@ async def configure_tunnel(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=state.last_error,
             )
-        return collect_channel_status(cfg_mgr, tunnel_mgr)
+        return collect_channel_status(cfg_mgr, tunnel_mgr, relay_mgr)
 
     # Named tunnel
     effective_token = (body.token or "").strip() or cfg.cloudflared_token
@@ -113,4 +149,4 @@ async def configure_tunnel(
             }
         )
     )
-    return collect_channel_status(cfg_mgr, tunnel_mgr)
+    return collect_channel_status(cfg_mgr, tunnel_mgr, relay_mgr)

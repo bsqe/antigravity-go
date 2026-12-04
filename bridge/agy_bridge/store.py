@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT 'antigravity',
+    external_session_id TEXT,
     model TEXT,
     status TEXT NOT NULL DEFAULT 'idle',
     last_seq INTEGER NOT NULL DEFAULT 0,
@@ -135,6 +137,12 @@ class BridgeStore:
             row["name"]
             for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()
         }
+        if "agent_id" not in cols:
+            self._conn.execute(
+                "ALTER TABLE sessions ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'antigravity'"
+            )
+        if "external_session_id" not in cols:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN external_session_id TEXT")
         if "source_desktop_id" not in cols:
             self._conn.execute("ALTER TABLE sessions ADD COLUMN source_desktop_id TEXT")
         if "system_context" not in cols:
@@ -312,6 +320,7 @@ class BridgeStore:
         title: str,
         model: str | None = None,
         *,
+        agent_id: str = "antigravity",
         source_desktop_id: str | None = None,
         system_context: str | None = None,
         synced_desktop_step: int = -1,
@@ -321,20 +330,22 @@ class BridgeStore:
             return None
         ts = now_ms()
         session_id = str(uuid.uuid4())
+        effective_agent = (agent_id or "antigravity").strip() or "antigravity"
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO sessions (
-                    id, project_id, title, model, status, last_seq,
+                    id, project_id, title, agent_id, external_session_id, model, status, last_seq,
                     source_desktop_id, system_context, synced_desktop_step,
                     created_at_ms, updated_at_ms
                 )
-                VALUES (?, ?, ?, ?, 'idle', 0, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, NULL, ?, 'idle', 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
                     project_id,
                     title,
+                    effective_agent,
                     model,
                     source_desktop_id,
                     system_context,
@@ -349,6 +360,7 @@ class BridgeStore:
             projectId=project_id,
             projectName=proj.name,
             title=title,
+            agentId=effective_agent,
             model=model,
             status="idle",
             lastSeq=0,
@@ -406,6 +418,25 @@ class BridgeStore:
         if row is None:
             return None, -1
         return row["system_context"], int(row["synced_desktop_step"])
+
+    def get_external_session_id(self, session_id: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT external_session_id FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        val = row["external_session_id"]
+        return str(val) if val else None
+
+    def set_external_session_id(self, session_id: str, external_session_id: str | None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET external_session_id = ?, updated_at_ms = ? WHERE id = ?",
+                (external_session_id, now_ms(), session_id),
+            )
+            self._conn.commit()
 
     def import_desktop_messages(
         self,
@@ -831,11 +862,14 @@ class BridgeStore:
 
     @staticmethod
     def _row_to_session(row: sqlite3.Row) -> SessionInfo:
+        keys = row.keys()
+        agent_id = str(row["agent_id"]) if "agent_id" in keys and row["agent_id"] else "antigravity"
         return SessionInfo(
             id=row["id"],
             projectId=row["project_id"],
             projectName=row["project_name"],
             title=row["title"],
+            agentId=agent_id,
             model=row["model"],
             status=row["status"],
             lastSeq=row["last_seq"],

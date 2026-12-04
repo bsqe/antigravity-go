@@ -60,13 +60,27 @@ async def list_sessions(
 @router.post("/sessions", response_model=SessionInfo, status_code=status.HTTP_201_CREATED)
 async def create_session(
     body: SessionCreate,
+    request: Request,
     _: DeviceRecord = Depends(require_device_auth),
+    cfg_mgr: ConfigManager = Depends(get_config_manager),
     store: BridgeStore = Depends(get_store),
 ) -> SessionInfo:
+    chosen_agent = (
+        body.agentId.strip()
+        if body.agentId and body.agentId.strip()
+        else (cfg_mgr.config.default_agent_id.strip() or "antigravity")
+    )
+    runtime = getattr(request.app.state, "runtime", None)
+    if runtime is not None and hasattr(runtime, "has_agent") and not runtime.has_agent(chosen_agent):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported agentId: {chosen_agent}",
+        )
     session = store.create_session(
         project_id=body.projectId,
         title=body.title.strip() or "New Conversation",
         model=body.model.strip() if body.model else None,
+        agent_id=chosen_agent,
     )
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
