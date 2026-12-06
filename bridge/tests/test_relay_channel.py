@@ -35,6 +35,17 @@ print("2026-12-04 12:00:00 [E] [service.go] token in login doesn't match from co
 sys.exit(1)
 """
 
+FAKE_FRPC_TIMEOUT = r"""
+import time
+print("2026-12-05 10:04:23 [I] [client/service.go:295] try to connect to server...", flush=True)
+print("2026-12-05 10:04:23 [W] [client/service.go:298] connect to server error: session shutdown", flush=True)
+try:
+    while True:
+        time.sleep(0.2)
+except KeyboardInterrupt:
+    pass
+"""
+
 
 def _write_fake_frpc(tmp_path: Path, name: str, code: str) -> Path:
     py_file = tmp_path / f"{name}.py"
@@ -111,6 +122,31 @@ def test_frp_relay_manager_fast_fails_on_auth_error(tmp_path: Path, monkeypatch)
         st = await mgr.start(cfg, timeout_sec=5.0)
         assert st.running is False
         assert "exited early" in st.last_error
+
+    asyncio.run(scenario())
+
+
+def test_frp_relay_manager_reports_real_logs_on_timeout(tmp_path: Path, monkeypatch) -> None:
+    fake_frpc = _write_fake_frpc(tmp_path, "frpc_timeout", FAKE_FRPC_TIMEOUT)
+    monkeypatch.setenv("AGY_FRPC_PATH", str(fake_frpc))
+
+    async def scenario() -> None:
+        mgr = FrpRelayManager(18790, tmp_path)
+        cfg = BridgeConfig(
+            relay_enabled=True,
+            relay_server_addr="203.0.113.10",
+            relay_auth_token="tok_timeout",
+        )
+        st = await mgr.start(cfg, timeout_sec=0.8)
+        try:
+            assert st.running is False
+            assert "session shutdown" in st.last_error
+            ep = mgr.current_endpoint(cfg)
+            assert ep is not None
+            assert ep.available is False
+            assert ep.detail is not None and "session shutdown" in ep.detail
+        finally:
+            await mgr.stop()
 
     asyncio.run(scenario())
 

@@ -250,6 +250,50 @@ class BridgeSettingsUpdateRequest(BaseModel):
     defaultAgentId: str | None = Field(default=None, max_length=64)
 
 
+# ── PC -> Cloud Standby Incremental Desktop Snapshot Sync ─────────────────────
+
+
+class SyncedArtifactPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    sha256: str = Field(min_length=16, max_length=128)
+    content: str
+    mtimeMs: int = 0
+
+
+class SyncedConversationPayload(BaseModel):
+    conversationId: str = Field(min_length=8, max_length=128)
+    transcriptSha256: str | None = None
+    transcriptJsonl: str | None = None
+    transcriptMtimeMs: int = 0
+    artifacts: list[SyncedArtifactPayload] = Field(default_factory=list)
+
+
+class DesktopSnapshotPushRequest(BaseModel):
+    sourceHost: str = Field(default="Desktop", max_length=120)
+    conversations: list[SyncedConversationPayload] = Field(default_factory=list)
+
+
+class DesktopSnapshotPushResponse(BaseModel):
+    ok: bool = True
+    updatedConversations: int = 0
+    updatedFiles: int = 0
+    skippedFiles: int = 0
+    mirroredConversations: int = 0
+    lastSyncedAtMs: int = 0
+
+
+class CloudSyncStatusResponse(BaseModel):
+    role: Literal["primary", "standby"] = "primary"
+    brainDir: str
+    mirroredConversations: int = 0
+    lastSyncedAtMs: int = 0
+    sourceHost: str = ""
+    pushEnabled: bool = False
+    pushTargetUrl: str = ""
+    lastPushAtMs: int = 0
+    lastPushError: str = ""
+
+
 # ── Antigravity Hooks ─────────────────────────────────────────────────────────
 
 

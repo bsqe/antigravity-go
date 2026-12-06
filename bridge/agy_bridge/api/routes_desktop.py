@@ -34,7 +34,7 @@ async def get_desktop_conversations(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
     store: BridgeStore = Depends(get_store),
 ) -> list[DesktopConversationSummary]:
-    brain_root = cfg_mgr.config.effective_desktop_brain_dir()
+    brain_root = cfg_mgr.config.effective_desktop_brain_dir(cfg_mgr.data_dir)
     exclude_ids = store.get_all_session_ids()
     linked_map = store.list_linked_desktop_sessions()
     projects = store.list_projects()
@@ -58,7 +58,7 @@ async def get_desktop_conversation_detail(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
     store: BridgeStore = Depends(get_store),
 ) -> DesktopConversationDetailResponse:
-    brain_root = cfg_mgr.config.effective_desktop_brain_dir()
+    brain_root = cfg_mgr.config.effective_desktop_brain_dir(cfg_mgr.data_dir)
     parsed = parse_desktop_conversation(brain_root, conv_id)
     if parsed is None:
         raise HTTPException(
@@ -99,7 +99,7 @@ async def continue_desktop_conversation(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
     store: BridgeStore = Depends(get_store),
 ) -> DesktopContinueResponse:
-    brain_root = cfg_mgr.config.effective_desktop_brain_dir()
+    brain_root = cfg_mgr.config.effective_desktop_brain_dir(cfg_mgr.data_dir)
     parsed = parse_desktop_conversation(brain_root, conv_id)
     if parsed is None:
         raise HTTPException(
@@ -183,7 +183,7 @@ async def sync_session_from_desktop(
     if project is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
 
-    brain_root = cfg_mgr.config.effective_desktop_brain_dir()
+    brain_root = cfg_mgr.config.effective_desktop_brain_dir(cfg_mgr.data_dir)
     parsed = parse_desktop_conversation(brain_root, session.sourceDesktopId)
     if parsed is None:
         raise HTTPException(
@@ -213,7 +213,7 @@ async def get_bridge_settings(
     cfg_mgr: ConfigManager = Depends(get_config_manager),
 ) -> BridgeSettingsResponse:
     cfg = cfg_mgr.config
-    brain_dir = cfg.effective_desktop_brain_dir()
+    brain_dir = cfg.effective_desktop_brain_dir(cfg_mgr.data_dir)
     return BridgeSettingsResponse(
         toolPolicy=cfg.effective_tool_policy(),
         defaultModel=cfg.default_model,
@@ -253,7 +253,7 @@ async def update_bridge_settings(
         if runtime is not None and hasattr(runtime, "update_config"):
             runtime.update_config(cfg)
 
-    brain_dir = cfg.effective_desktop_brain_dir()
+    brain_dir = cfg.effective_desktop_brain_dir(cfg_mgr.data_dir)
     return BridgeSettingsResponse(
         toolPolicy=cfg.effective_tool_policy(),
         defaultModel=cfg.default_model,

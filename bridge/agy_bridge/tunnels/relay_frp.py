@@ -150,7 +150,7 @@ class FrpRelayManager:
                 )
         return None
 
-    async def start(self, config: BridgeConfig, *, timeout_sec: float = 12.0) -> RelayState:
+    async def start(self, config: BridgeConfig, *, timeout_sec: float = 18.0) -> RelayState:
         await self.stop()
 
         if not config.relay_enabled:
@@ -235,10 +235,17 @@ class FrpRelayManager:
                     else f"frpc exited early with code {self._proc.returncode}"
                 )
             else:
-                # Still connecting (loginFailExit=false keeps retrying in background)
-                self.state.running = True
+                # Timed out before `start proxy success`: keep frpc retrying in background,
+                # but report running=False and surface the real frpc log lines cleanly.
+                tail = " | ".join(list(self._recent_logs)[-3:])
+                self.state.running = False
                 self.state.last_error = (
-                    self.state.last_error or "frpc started (connecting to relay server...)"
+                    f"frpc 连接超时（仍在后台自动重试）: {tail}"
+                    if tail
+                    else (
+                        self.state.last_error
+                        or "frpc 连接超时（未收到 start proxy success，仍在后台自动重试）"
+                    )
                 )
         except Exception as exc:
             self.state.running = False

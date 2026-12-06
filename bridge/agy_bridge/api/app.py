@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from .. import __version__
+from ..cloud_sync_worker import CloudSyncWorker
 from ..config import ConfigManager
 from ..hooks_receiver import router as hooks_router
 from ..runtime.base import AgentRuntime
@@ -20,6 +21,7 @@ from .routes_channels import router as channels_router
 from .routes_desktop import router as desktop_router
 from .routes_projects import router as projects_router
 from .routes_sessions import router as sessions_router
+from .routes_sync import router as sync_router
 from .ws_stream import ConnectionHub, router as ws_router
 
 
@@ -39,6 +41,7 @@ def create_app(
     agent_runtime = runtime or MultiAgentRuntime(cfg_mgr.config, cfg_mgr.data_dir)
     cf_manager = tunnel_manager or CloudflaredManager(cfg_mgr.config.port)
     frp_manager = relay_manager or FrpRelayManager(cfg_mgr.config.port, cfg_mgr.data_dir)
+    sync_worker = CloudSyncWorker(cfg_mgr)
     hub = ConnectionHub()
 
     @asynccontextmanager
@@ -56,11 +59,14 @@ def create_app(
                 and cfg.cloudflared_hostname
             ):
                 await cf_manager.start_named(cfg.cloudflared_token, cfg.cloudflared_hostname)
+            if cfg.cloud_sync_enabled:
+                sync_worker.start()
         if on_tunnel_ready is not None:
             on_tunnel_ready()
         try:
             yield
         finally:
+            await sync_worker.stop()
             await agent_runtime.shutdown()
             await frp_manager.stop()
             await cf_manager.stop()
@@ -77,6 +83,7 @@ def create_app(
     app.state.runtime = agent_runtime
     app.state.tunnel_manager = cf_manager
     app.state.relay_manager = frp_manager
+    app.state.cloud_sync_worker = sync_worker
     app.state.ws_hub = hub
 
     @app.get("/", include_in_schema=False)
@@ -94,6 +101,7 @@ def create_app(
     app.include_router(sessions_router)
     app.include_router(channels_router)
     app.include_router(desktop_router)
+    app.include_router(sync_router)
     app.include_router(hooks_router)
     app.include_router(ws_router)
     return app

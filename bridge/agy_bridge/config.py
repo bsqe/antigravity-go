@@ -61,6 +61,7 @@ class BridgeConfig(BaseModel):
     port: int = DEFAULT_PORT
     pairing_token: str = Field(default_factory=lambda: secrets.token_hex(24))
     hook_secret: str = Field(default_factory=lambda: secrets.token_hex(16))
+    sync_secret: str = Field(default_factory=lambda: secrets.token_hex(24))
 
     # Official google-antigravity SDK authentication & tool policy
     auth_mode: Literal["api_key", "vertex"] = "api_key"
@@ -101,6 +102,16 @@ class BridgeConfig(BaseModel):
     relay_public_url: str = ""
     relay_use_tls: bool = True
 
+    # Read-only incremental desktop conversation sync (Home PC -> Cloud Standby)
+    cloud_sync_enabled: bool = False
+    cloud_sync_target_url: str = ""
+    cloud_sync_token: str = ""
+    cloud_sync_interval_sec: int = 60
+    cloud_sync_max_conversations: int = 40
+
+    def effective_sync_secret(self) -> str:
+        return os.environ.get("AGY_SYNC_SECRET", "").strip() or self.sync_secret.strip()
+
     def effective_relay_public_url(self) -> str:
         explicit = self.relay_public_url.strip().rstrip("/")
         if explicit:
@@ -139,13 +150,15 @@ class BridgeConfig(BaseModel):
             return "full"
         return "read_only"
 
-    def effective_desktop_brain_dir(self) -> Path:
+    def effective_desktop_brain_dir(self, data_dir: Path | None = None) -> Path:
         override = (
             os.environ.get("AGY_DESKTOP_BRAIN_DIR", "").strip()
             or self.desktop_brain_dir.strip()
         )
         if override:
             return Path(override).expanduser().resolve()
+        if self.host_role == "standby" and data_dir is not None:
+            return (data_dir / "synced_desktop_brain").resolve()
         return (Path.home() / ".gemini" / "antigravity" / "brain").resolve()
 
     def effective_allowed_roots(self) -> list[Path]:
@@ -236,6 +249,9 @@ class ConfigManager:
                 changed = True
             if len(cfg.hook_secret) < 16:
                 cfg.hook_secret = secrets.token_hex(16)
+                changed = True
+            if len(cfg.sync_secret) < 24:
+                cfg.sync_secret = secrets.token_hex(24)
                 changed = True
             if changed:
                 self._write(cfg)

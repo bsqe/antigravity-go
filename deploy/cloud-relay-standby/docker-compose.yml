@@ -25,6 +25,8 @@ services:
     mem_limit: 1200m
     environment:
       AGY_GO_HOME: /data
+      AGY_DESKTOP_BRAIN_DIR: /data/synced_desktop_brain
+      AGY_SYNC_SECRET: ${CLOUD_SYNC_SECRET:-}
       CLOUD_HOST_NAME: ${CLOUD_HOST_NAME:-Cloud-Standby}
       CLOUD_PUBLIC_URL: ${CLOUD_PUBLIC_URL:-}
       CLOUD_WORKSPACE_DIR: /srv/agy-workspaces/default
@@ -34,6 +36,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,frps,agy-bridge-standby}
     volumes:
       - ./data:/data
       - ./workspaces:/srv/agy-workspaces

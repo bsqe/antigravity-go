@@ -45,22 +45,23 @@ docker compose logs agy-bridge-standby
 
 ---
 
-## 3. 主力 Windows 电脑对接固定中转（执行一次即可）
+## 3. 主力 Windows 电脑对接固定中转 + 桌面对话增量同步（执行一次即可）
 
-复制服务器脚本最后打印出来的那一行命令，在你的 Windows 电脑上执行：
+复制服务器脚本最后打印出来的两行命令，在你的 Windows 电脑上执行：
 
 ```powershell
-# 便携 .exe 版：
-.\AntigravityGoBridge.exe setup-relay --server <服务器公网IP> --server-port 7000 --remote-port 18790 --token <生成的TOKEN>
+# 1. 绑定固定中转（校园网若拦截 FRP 默认 TLS，建议保留 --no-tls）
+.\AntigravityGoBridge.exe setup-relay --server <服务器公网IP> --server-port 7000 --remote-port 18790 --token <FRP_TOKEN> --no-tls
 
-# 或 Python 源码版：
-cd bridge
-.\.venv\Scripts\python.exe -m agy_bridge.main setup-relay --server <服务器公网IP> --server-port 7000 --remote-port 18790 --token <生成的TOKEN>
+# 2. 开启主电脑 → 云端备用机「桌面对话增量同步」（每 60 秒只推新增的纯文本与 .md，绝不上传私钥或源码）
+.\AntigravityGoBridge.exe setup-cloud-sync --url http://<服务器公网IP>:18791 --sync-token <CLOUD_SYNC_SECRET>
 ```
+
+> **云端可选代理口**：若国内机房除了直连 DeepSeek 外，还希望按需在云端备用机调用 Gemini / Claude / Codex API，可在服务器 `.env` 中填入合法出站代理 `HTTPS_PROXY=http://...`（已内置 `NO_PROXY=localhost,127.0.0.1,frps,agy-bridge-standby` 避免影响本地回环），再执行 `sudo docker compose up -d` 即可生效。
 
 > 确保本机 `PATH` 或 `bridge/vendor/bin/` 中已有 `frpc.exe`（使用最新 `scripts/build-exe.ps1` 打包的 `.exe` 已自动内置 `frpc.exe`）。
 
-随后像平时一样双击启动 `AntigravityGoBridge.exe`，终端将显示固定入口 `[relay] http://<服务器公网IP>:18790` 与二维码。
+随后像平时一样双击启动 `AntigravityGoBridge.exe`，终端将显示固定入口 `[relay] http://<服务器公网IP>:18790`、云端同步状态与二维码。
 
 ---
 

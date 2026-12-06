@@ -92,17 +92,29 @@ if [ -z "$DEEPSEEK_API_KEY_VAL" ] && [ -z "$GEMINI_API_KEY_VAL" ] && [ -t 0 ]; t
   read -r -p "请输入 GEMINI_API_KEY（可回车跳过）  : " GEMINI_API_KEY_VAL
 fi
 
-# 4. Generate or preserve FRP auth token
+# 4. Generate or preserve FRP auth token & desktop sync secret
 FRP_TOKEN=""
+SYNC_SECRET=""
+HTTPS_PROXY_VAL="${HTTPS_PROXY:-}"
 if [ -f .env ]; then
   FRP_TOKEN="$(grep -E '^FRP_AUTH_TOKEN=' .env | head -n1 | cut -d'=' -f2- || true)"
-fi
-if [ -z "$FRP_TOKEN" ]; then
-  if command -v openssl >/dev/null 2>&1; then
-    FRP_TOKEN="$(openssl rand -hex 24)"
-  else
-    FRP_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  SYNC_SECRET="$(grep -E '^CLOUD_SYNC_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
+  if [ -z "$HTTPS_PROXY_VAL" ]; then
+    HTTPS_PROXY_VAL="$(grep -E '^HTTPS_PROXY=' .env | head -n1 | cut -d'=' -f2- || true)"
   fi
+fi
+_rand_hex24() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  else
+    head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'
+  fi
+}
+if [ -z "$FRP_TOKEN" ]; then
+  FRP_TOKEN="$(_rand_hex24)"
+fi
+if [ -z "$SYNC_SECRET" ]; then
+  SYNC_SECRET="$(_rand_hex24)"
 fi
 
 # 5. Write frps.toml (strictly allow ONLY the configured relay port!)
@@ -132,6 +144,7 @@ fi
 # 6. Write .env
 cat > .env <<EOF
 FRP_AUTH_TOKEN=${FRP_TOKEN}
+CLOUD_SYNC_SECRET=${SYNC_SECRET}
 FRP_CONTROL_PORT=${FRP_CONTROL_PORT}
 HOME_RELAY_PORT=${HOME_RELAY_PORT}
 CLOUD_STANDBY_PORT=${CLOUD_STANDBY_PORT}
@@ -141,13 +154,16 @@ TOOL_POLICY=edit_files
 DEFAULT_AGENT_ID=${DEFAULT_AGENT}
 DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY_VAL}
 GEMINI_API_KEY=${GEMINI_API_KEY_VAL}
+HTTPS_PROXY=${HTTPS_PROXY_VAL}
+HTTP_PROXY=${HTTPS_PROXY_VAL}
+NO_PROXY=localhost,127.0.0.1,frps,agy-bridge-standby
 PIP_INDEX_URL=${PIP_URL}
 NPM_REGISTRY=${NPM_URL}
 INSTALL_DSH=1
 EOF
 chmod 600 .env
 
-mkdir -p data workspaces/default
+mkdir -p data/synced_desktop_brain workspaces/default
 
 # 7. Launch containers
 echo ""
@@ -160,7 +176,7 @@ sleep 5
 
 echo ""
 echo "========================================================================"
-echo "  部署完成！请按以下 3 步完成防火墙放行与配对："
+echo "  部署完成！请按以下 3 步完成防火墙放行、固定中转与对话同步："
 echo "========================================================================"
 echo ""
 echo "[第 1 步] 在云厂商控制台「防火墙」放行以下 3 个 TCP 端口："
@@ -168,9 +184,9 @@ echo "  - TCP ${FRP_CONTROL_PORT}  (FRP 加密隧道控制口)"
 echo "  - TCP ${HOME_RELAY_PORT}  (主力电脑固定公网中转入口)"
 echo "  - TCP ${CLOUD_STANDBY_PORT}  (云端离线备用 Bridge 入口)"
 echo ""
-echo "[第 2 步] 在你的 Windows 主力电脑上运行这一条命令（永久绑定固定中转）："
-echo "  AntigravityGoBridge.exe setup-relay --server ${PUBLIC_IP} --server-port ${FRP_CONTROL_PORT} --remote-port ${HOME_RELAY_PORT} --token ${FRP_TOKEN}"
-echo "  (源码运行则执行: .\\.venv\\Scripts\\python.exe -m agy_bridge.main setup-relay --server ${PUBLIC_IP} --server-port ${FRP_CONTROL_PORT} --remote-port ${HOME_RELAY_PORT} --token ${FRP_TOKEN})"
+echo "[第 2 步] 在你的 Windows 主力电脑上运行下面两行命令（永久绑定中转 + 桌面对话增量同步）："
+echo "  .\\AntigravityGoBridge.exe setup-relay --server ${PUBLIC_IP} --server-port ${FRP_CONTROL_PORT} --remote-port ${HOME_RELAY_PORT} --token ${FRP_TOKEN} --no-tls"
+echo "  .\\AntigravityGoBridge.exe setup-cloud-sync --url http://${PUBLIC_IP}:${CLOUD_STANDBY_PORT} --sync-token ${SYNC_SECRET}"
 echo ""
 echo "[第 3 步] 查看云端备用机配对二维码（手机扫码后设为「主电脑离线备用机」）："
 echo "  ${COMPOSE_CMD[*]} logs agy-bridge-standby"

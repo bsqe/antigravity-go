@@ -59,6 +59,11 @@ def _print_pairing_banner(
     print(f"Tool Policy : {cfg_mgr.config.effective_tool_policy()}")
     print(f"API Key Set : {'Yes' if cfg_mgr.config.effective_api_key() else 'No'}")
     print(f"Data Dir    : {cfg_mgr.data_dir}")
+    if cfg_mgr.config.cloud_sync_enabled and cfg_mgr.config.cloud_sync_target_url:
+        print(
+            f"Cloud Sync  : ON -> {cfg_mgr.config.cloud_sync_target_url} "
+            f"(every {cfg_mgr.config.cloud_sync_interval_sec}s)"
+        )
     print("Endpoints   :")
     if status.endpoints:
         for ep in status.endpoints:
@@ -266,6 +271,40 @@ def cmd_setup_relay(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_setup_cloud_sync(args: argparse.Namespace) -> int:
+    cfg_mgr = ConfigManager(args.data_dir)
+    cfg = cfg_mgr.config
+    if args.disable:
+        cfg_mgr.save(cfg.model_copy(update={"cloud_sync_enabled": False}))
+        print(f"已关闭桌面对话云端增量同步（配置文件: {cfg_mgr.config_path}）。")
+        return 0
+
+    target_url = (args.url or "").strip().rstrip("/")
+    sync_token = (args.sync_token or "").strip()
+    if not target_url or not sync_token:
+        raise ValueError("必须提供 --url <云端备用机地址> 和 --sync-token <同步口令>")
+
+    interval = max(15, int(args.interval))
+    max_convs = max(1, int(args.max_conversations))
+    cfg = cfg_mgr.save(
+        cfg.model_copy(
+            update={
+                "cloud_sync_enabled": True,
+                "cloud_sync_target_url": target_url,
+                "cloud_sync_token": sync_token,
+                "cloud_sync_interval_sec": interval,
+                "cloud_sync_max_conversations": max_convs,
+            }
+        )
+    )
+    print("已开启主电脑 → 云端备用机「桌面对话增量同步」：")
+    print(f"  Target URL : {cfg.cloud_sync_target_url}")
+    print(f"  Interval   : 每 {cfg.cloud_sync_interval_sec} 秒（仅增量推送变化的纯文本与 .md）")
+    print(f"  Max Convs  : 最近 {cfg.cloud_sync_max_conversations} 条对话")
+    print("\n下次启动 Bridge 后将在后台自动镜像桌面对话至云端，电脑关机后手机连云端也能浏览历史。")
+    return 0
+
+
 def cmd_reset_token(args: argparse.Namespace) -> int:
     cfg_mgr = ConfigManager(args.data_dir)
     new_token = cfg_mgr.rotate_pairing_token()
@@ -396,6 +435,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_relay.add_argument("--no-tls", action="store_true", help="Disable FRP transport TLS")
     p_relay.add_argument("--disable", action="store_true", help="Disable self-hosted server relay")
     p_relay.set_defaults(func=cmd_setup_relay)
+
+    p_sync = sub.add_parser(
+        "setup-cloud-sync",
+        help="Configure read-only incremental desktop conversation sync from this PC to Cloud Standby",
+    )
+    p_sync.add_argument("--url", default="", help="Cloud Standby base URL (e.g. http://<VPS_IP>:18791)")
+    p_sync.add_argument("--sync-token", default="", help="Shared CLOUD_SYNC_SECRET generated on the cloud server")
+    p_sync.add_argument("--interval", type=int, default=60, help="Sync interval in seconds (default: 60)")
+    p_sync.add_argument("--max-conversations", type=int, default=40, help="Max recent conversations to mirror (default: 40)")
+    p_sync.add_argument("--disable", action="store_true", help="Disable background cloud conversation sync")
+    p_sync.set_defaults(func=cmd_setup_cloud_sync)
     return parser
 
 
